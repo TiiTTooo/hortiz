@@ -330,6 +330,7 @@ button{font-family:inherit;font-size:14px;font-weight:600;cursor:pointer;border-
 ::-webkit-scrollbar{width:4px;}
 ::-webkit-scrollbar-track{background:transparent;}
 ::-webkit-scrollbar-thumb{background:var(--border2);border-radius:2px;}
+.appearance-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.appearance-choice{background:var(--bg2);color:var(--text);border:1px solid var(--border2);border-radius:9px;min-height:83px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;padding:9px;font:inherit;font-size:12px;cursor:pointer}.appearance-choice.selected{outline:2px solid var(--accent);outline-offset:-2px}.appearance-choice .swatch{width:25px;height:25px;border-radius:50%;border:0;display:block}.appearance-choice small{font-size:10px;color:var(--text2);min-height:12px}.login-intro{margin-bottom:1.25rem}.login-intro h1{font-size:25px;line-height:1.25;letter-spacing:-.5px;margin-bottom:8px}.login-intro p{font-size:13px;line-height:1.5;color:var(--text2)}#loginScreen{background:radial-gradient(ellipse at 15% 15%,var(--accent-bg),transparent 55%),var(--bg)}.login-box{max-width:460px;padding:2rem;box-shadow:var(--shadow)}.login-box .btn-primary{min-height:44px}.login-logo{margin-bottom:1rem}
 </style>
 </head>
 <body>
@@ -338,7 +339,7 @@ button{font-family:inherit;font-size:14px;font-weight:600;cursor:pointer;border-
 <div id="loginScreen" style="display:flex;">
   <div class="login-box">
     <div class="login-logo"><div class="ico"><i class="ti ti-leaf"></i></div><span>Hor<span class="accent">Tiz</span></span></div>
-    <div class="login-tabs" id="loginTabsBar">
+    <div class="login-intro"><h1>Gestão do seu hortifruti, em um só lugar.</h1><p>Organize pedidos, compras e custos com o Hortiz. Acesse sua conta para continuar.</p></div><div class="login-tabs" id="loginTabsBar">
       <button class="login-tab active" onclick="switchLoginTab('login')">Entrar</button>
       <button class="login-tab" onclick="switchLoginTab('register')">Criar conta</button>
     </div>
@@ -1049,7 +1050,7 @@ button{font-family:inherit;font-size:14px;font-weight:600;cursor:pointer;border-
 
         <!-- Filtro -->
         <div style="display:flex;gap:8px;margin-bottom:.75rem;flex-wrap:wrap;">
-          <input id="masterBusca" placeholder="Buscar loja…" oninput="renderMasterLista()" style="flex:2;min-width:160px;"/>
+          <button class="btn-ghost" onclick="renderMaster(true)" title="Descarta alterações não salvas e recarrega"><i class="ti ti-refresh"></i> Atualizar dados</button><input id="masterBusca" placeholder="Buscar loja…" oninput="renderMasterLista()" style="flex:2;min-width:160px;"/>
           <select id="masterFiltroStatus" onchange="renderMasterLista()" style="flex:1;min-width:130px;">
             <option value="">Todos os status</option>
             <option value="trial">Em trial</option>
@@ -1686,24 +1687,7 @@ const CAT_COR_PADRAO={fruta:'#ff7043',legume:'#66bb6a',verdura:'#26c6da'};
 const CAT_COR_PALETA=['#ab47bc','#5c6bc0','#26a69a','#ffca28','#8d6e63','#ec407a','#7e57c2','#42a5f5','#9ccc65','#ff7043'];
 const PAY_BADGE={PG:'badge-pg',PGT:'badge-pgt',F:'badge-fiado'};
 const PAY_LABEL={PG:'Dinheiro',PGT:'Transferência/Pix',F:'Fiado'};
-const ACCENT_COLORS=[
-  // Verdes — tom musgo suave
-  {name:'Verde Musgo',  hex:'#3ecf6e',dark:'#28a558',bg:'#0f2218',txt:'#021208'},
-  {name:'Verde Lima',   hex:'#a3e635',dark:'#6fb800',bg:'#1a2400',txt:'#0a1400'},
-  {name:'Verde Água',   hex:'#34d399',dark:'#059669',bg:'#0a2018',txt:'#001a10'},
-  // Azuis — mais legíveis
-  {name:'Azul Royal',   hex:'#60a5fa',dark:'#2563eb',bg:'#0c1a30',txt:'#00091a'},
-  {name:'Azul Índigo',  hex:'#818cf8',dark:'#4f46e5',bg:'#10112e',txt:'#06071a'},
-  {name:'Azul Céu',     hex:'#38bdf8',dark:'#0284c7',bg:'#071e2d',txt:'#001420'},
-  // Quentes
-  {name:'Laranja',      hex:'#fb923c',dark:'#c2410c',bg:'#2a1008',txt:'#1a0500'},
-  {name:'Âmbar',        hex:'#fbbf24',dark:'#b45309',bg:'#271a04',txt:'#180e00'},
-  {name:'Vermelho Rose',hex:'#f87171',dark:'#dc2626',bg:'#280c0c',txt:'#1a0000'},
-  // Roxos e Rosas
-  {name:'Violeta',      hex:'#a78bfa',dark:'#7c3aed',bg:'#180d2e',txt:'#0a001a'},
-  {name:'Rosa',         hex:'#f472b6',dark:'#db2777',bg:'#280a1a',txt:'#1a0010'},
-  {name:'Fúcsia',       hex:'#e879f9',dark:'#a21caf',bg:'#220a24',txt:'#140014'},
-];
+const ACCENT_COLORS=[{"name":"Preto (padrão)","hex":"#101827","dark":"#101827","bg":"#1b2533","txt":"#ffffff"},{"name":"Azul institucional","hex":"#203a83","dark":"#203a83","bg":"#1b2533","txt":"#ffffff"},{"name":"Azul céu","hex":"#036b98","dark":"#036b98","bg":"#1b2533","txt":"#ffffff"},{"name":"Turquesa","hex":"#0f766e","dark":"#0f766e","bg":"#1b2533","txt":"#ffffff"},{"name":"Verde aventura","hex":"#166534","dark":"#166534","bg":"#1b2533","txt":"#ffffff"},{"name":"Dourado","hex":"#a16207","dark":"#a16207","bg":"#1b2533","txt":"#ffffff"},{"name":"Laranja","hex":"#c2410c","dark":"#c2410c","bg":"#1b2533","txt":"#ffffff"},{"name":"Terracota trilha","hex":"#a65310","dark":"#a65310","bg":"#1b2533","txt":"#ffffff"},{"name":"Vermelho","hex":"#b91c1c","dark":"#b91c1c","bg":"#1b2533","txt":"#ffffff"},{"name":"Rosa","hex":"#be185d","dark":"#be185d","bg":"#1b2533","txt":"#ffffff"},{"name":"Roxo","hex":"#7e22ce","dark":"#7e22ce","bg":"#1b2533","txt":"#ffffff"},{"name":"Índigo moderno","hex":"#4f46e5","dark":"#4f46e5","bg":"#1b2533","txt":"#ffffff"}];
 
 /* ── CATEGORIAS DINÂMICAS ── */
 // categorias: lista das categorias ATIVAS da loja atual, ordenadas por "ordem". Usada em toda a UI operacional.
@@ -1957,14 +1941,8 @@ function initColorSwatches(){
   let corSalva='#60a5fa';
   try{ corSalva=localStorage.getItem(chaveLS('ceasa_accent'))||'#60a5fa'; }catch(e){}
   let idxAtivo=ACCENT_COLORS.findIndex(c=>c.hex.toLowerCase()===corSalva.toLowerCase());
-  if(idxAtivo===-1)idxAtivo=0;
-  el('colorSwatches').innerHTML='<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;width:100%;">'+
-    ACCENT_COLORS.map((c,i)=>
-      `<div style="display:flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer;" onclick="setAccent(${i})" title="${c.name}">
-        <div class="swatch${i===idxAtivo?' active':''}" style="background:${c.hex};width:36px;height:36px;"></div>
-        <span style="font-size:9px;color:var(--text3);text-align:center;line-height:1.1;max-width:44px;">${c.name}</span>
-      </div>`
-    ).join('')+'</div>';
+  if(idxAtivo===-1)idxAtivo=1;
+  el('colorSwatches').innerHTML='<div class="appearance-grid">'+ACCENT_COLORS.map((c,i)=>'<button type="button" class="appearance-choice '+(i===idxAtivo?'selected':'')+'" onclick="setAccent('+i+')" aria-pressed="'+(i===idxAtivo)+'"><span class="swatch '+(i===idxAtivo?'active':'')+'" style="background:'+c.hex+'"></span><span>'+c.name+'</span><small>'+(i===idxAtivo?'Selecionado':'')+'</small></button>').join('')+'</div>';
   aplicarCorDestaque(ACCENT_COLORS[idxAtivo]);
 }
 function misturarComBranco(hex,pct){
@@ -1978,22 +1956,22 @@ function aplicarCorDestaque(c){
   corDestaqueAtual=c;
   const r=document.documentElement.style;
   const temaClaro=document.documentElement.getAttribute('data-theme')==='light';
-  r.setProperty('--accent',c.hex);
+  r.setProperty('--accent',temaClaro?c.hex:misturarComBranco(c.hex,.58));
   r.setProperty('--accent-d',c.dark);
   if(temaClaro){
     // No modo claro, o fundo "bg" de cada cor foi pensado pro modo escuro e fica
     // forte demais aqui — em vez disso, gera uma versão bem mais clara da mesma cor.
     r.setProperty('--accent-bg',misturarComBranco(c.hex,0.86));
-    r.setProperty('--accent-txt',c.dark);
+    r.setProperty('--accent-txt','#ffffff');
   } else {
     r.setProperty('--accent-bg',c.bg);
-    r.setProperty('--accent-txt',c.txt);
+    r.setProperty('--accent-txt','#101827');
   }
 }
 function setAccent(i){
   const c=ACCENT_COLORS[i];
   aplicarCorDestaque(c);
-  document.querySelectorAll('.swatch').forEach((s,j)=>s.classList.toggle('active',j===i));
+  document.querySelectorAll('.appearance-choice').forEach((s,j)=>{s.classList.toggle('selected',j===i);s.setAttribute('aria-pressed',String(j===i));s.querySelector('small').textContent=j===i?'Selecionado':'';});
   // Preferência pessoal do usuário (não da loja) — mesmo padrão do tema
   // claro/escuro: chaveLS() escopa a chave por usuário, então a cor
   // continua igual não importa em qual loja ele estiver.
@@ -3050,7 +3028,7 @@ function switchTab(tab){
     if(relSem){relSem.style.display=ehApenasPedidos?'block':'none';if(ehApenasPedidos)renderRelatorioSemanalPedidos();}
     atualizarStickySave();
   }
-  if(tab==='master'){renderMaster();}
+  if(tab==='master'){renderMaster(true);}
   if(tab==='compras'){
     const souComprador=currentUser&&currentUser.role==='comprador';
     const souDonoMultiLoja=currentUser&&currentUser.role==='owner'&&lojas.length>1;
@@ -6202,9 +6180,9 @@ async function carregarDadosMaster(){
   }catch(e){}
   // Carregar todas as lojas + assinaturas
   const {data:lojasData}=await db.from('lojas').select('*').order('id');
-  const {data:subsData}=await db.from('assinaturas').select('*');
+  const {data:subsData,error:subsError}=await db.from('assinaturas').select('*');
   const {data:donosData}=await db.from('loja_membros').select('loja_id, perfis(nome)').eq('role','owner');
-  if(!lojasData){el('masterLista').innerHTML='<div class="empty">Erro ao carregar dados.</div>';return false;}
+  if(!lojasData||subsError){masterDadosCarregados=false;el('masterLista').innerHTML='<div class="empty">Erro ao carregar dados.</div>';return false;}
   const donoNomePorLoja={};
   (donosData||[]).forEach(d=>{if(d.perfis&&d.perfis.nome)donoNomePorLoja[d.loja_id]=d.perfis.nome;});
   todasLojas=lojasData.map(l=>({
@@ -6235,8 +6213,8 @@ function renderMasterLista(){
     ||a.nome.localeCompare(b.nome,'pt-BR',{sensitivity:'base'})
   ).filter(l=>{
     const sub=l.assinaturas&&l.assinaturas[0];
-    const status=sub?sub.status:'sem_assinatura';
-    const nomeOk=!busca||l.nome.toLowerCase().includes(busca);
+    const status=sub?(sub.status==='ativa'&&sub.proxima_cobranca&&sub.proxima_cobranca<todayStr()||sub.status==='trial'&&sub.trial_fim&&sub.trial_fim<todayStr()?'vencida':sub.status):'sem_assinatura';
+    const nomeOk=!busca||l.nome.toLowerCase().includes(busca)||l.donoNome.toLowerCase().includes(busca);
     const statusOk=!filtroStatus||(filtroStatus==='ativa'?status==='ativa':status===filtroStatus);
     return nomeOk&&statusOk;
   });
@@ -6251,8 +6229,8 @@ function renderMasterLista(){
     // no banco, replicada aqui porque esse painel lê o status bruto da tabela
     // assinaturas, sem passar pela RPC.
     const vencidaDeVerdade=sub.status==='ativa'&&sub.proxima_cobranca&&sub.proxima_cobranca<todayStr();
-    const statusEfetivo=vencidaDeVerdade?'vencida':sub.status;
-    if(statusEfetivo==='ativa'){ativas++;mrr+=parseFloat(sub.valor_mensal||250);}
+    const statusEfetivo=vencidaDeVerdade||(sub.status==='trial'&&sub.trial_fim&&sub.trial_fim<todayStr())?'vencida':sub.status;
+    if(statusEfetivo==='ativa'){ativas++;mrr+=Number(sub.valor_mensal??250);}
     else if(statusEfetivo==='trial')trial++;
     else if(statusEfetivo==='vencida')vencidas++;
   });
@@ -6271,20 +6249,20 @@ function renderMasterLista(){
     // como vencida de verdade, em vez do rótulo "Ativa" desatualizado. O <select> de
     // edição continua mostrando o status bruto (é o que de fato está salvo).
     const vencidaDeVerdade=status==='ativa'&&sub&&sub.proxima_cobranca&&sub.proxima_cobranca<todayStr();
-    const statusExibido=vencidaDeVerdade?'vencida':status;
+    const statusExibido=vencidaDeVerdade||(status==='trial'&&sub.trial_fim&&sub.trial_fim<todayStr())?'vencida':status;
     const statusLabel={trial:'⏳ Trial',ativa:'✅ Ativa',isenta:'🔗 Vinculada (sem cobrança)',vencida:'🔴 Vencida',cancelada:'⚫ Cancelada',sem_assinatura:'⚪ Sem assinatura'};
     const statusCor={trial:'var(--amber)',ativa:'var(--accent)',isenta:'var(--blue)',vencida:'var(--red)',cancelada:'var(--text3)',sem_assinatura:'var(--text3)'};
-    const valor=sub?parseFloat(sub.valor_mensal||250):250;
+    const valor=sub?Number(sub.valor_mensal??250):250;
     const plano=sub?sub.plano:'mensal';
     const trialFim=sub?sub.trial_fim:'—';
     const cabecalhoGrupo=(i===0||filtradas[i-1].donoNome!==l.donoNome)
-      ?`<div style="font-size:12px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:.04em;margin:${i===0?'0':'1.25rem'} 0 .5rem;padding-bottom:4px;border-bottom:1px solid var(--border);"><i class="ti ti-user"></i> ${l.donoNome.replace('zzz — ','')}</div>`
+      ?`<div style="font-size:12px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:.04em;margin:${i===0?'0':'1.25rem'} 0 .5rem;padding-bottom:4px;border-bottom:1px solid var(--border);"><i class="ti ti-user"></i> ${esc(l.donoNome.replace('zzz — ',''))}</div>`
       :'';
     return `${cabecalhoGrupo}<div style="background:var(--bg2);border:1px solid ${l.ativa===false?'var(--red)':'var(--border)'};border-radius:var(--radius);padding:1rem;margin-bottom:.625rem;${l.ativa===false?'opacity:.75;':''}">
       <div style="display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:.5rem;margin-bottom:.75rem;">
         <div>
           <div style="font-size:15px;font-weight:700;">${esc(l.nome)}${l.ativa===false?' <span style="font-size:11px;font-weight:700;color:var(--red);background:var(--red-bg);padding:2px 8px;border-radius:10px;margin-left:4px;">DESATIVADA</span>':''}</div>
-          <div style="font-size:12px;color:var(--text2);">${l.endereco||'—'} · ID: ${l.id}</div>
+          <div style="font-size:12px;color:var(--text2);">${esc(l.endereco||'—')} · ID: ${l.id}</div>
         </div>
         <span style="font-size:12px;font-weight:700;color:${statusCor[statusExibido]||'var(--text2)'};">${statusLabel[statusExibido]||statusExibido}${vencidaDeVerdade?' <span style="font-size:10px;font-weight:700;color:var(--red);">(venceu '+sub.proxima_cobranca.split('-').reverse().join('/')+')</span>':''}</span>
       </div>
@@ -6421,6 +6399,7 @@ async function salvarConfigLoja(lojaId){
       updated_at:new Date().toISOString()
     },{onConflict:'loja_id'});
     if(error){showToast(traduzErro(error,'Erro: '));return;}
+    masterDadosCarregados=false;
     showToast('✅ Configuração salva! R$ '+valor+'/mês · '+status);
     // Não recarrega o painel inteiro aqui de propósito — isso reconstrói a lista inteira
     // a partir do banco e apagava qualquer valor que você já tivesse digitado (mas ainda
