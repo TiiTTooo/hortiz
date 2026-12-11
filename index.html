@@ -13,7 +13,7 @@
 // tema usado NESSE aparelho, pra eliminar o pisca-pisca visual.
 try{
   var t=localStorage.getItem('ceasa_theme_last');
-  if(t)document.documentElement.dataset.theme=t;
+  if(t)document.documentElement.dataset.theme=t==='auto'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):t;
 }catch(e){}
 </script>
 <meta charset="UTF-8"/>
@@ -1414,12 +1414,11 @@ button{font-family:inherit;font-size:14px;font-weight:600;cursor:pointer;border-
     <div class="modal-head"><span class="modal-title"><i class="ti ti-settings"></i> Configurações</span><button class="btn-icon" onclick="closeSettings()"><i class="ti ti-x" style="font-size:18px;"></i></button></div>
     <div class="settings-panel">
       <div class="toggle-row">
-        <span class="toggle-label">🌙 Modo escuro</span>
-        <label class="toggle"><input type="checkbox" id="darkToggle" checked onchange="toggleTheme()"><span class="toggle-slider"></span></label>
+        <div style="width:100%"><div class="card-label">Aparência</div><div class="seg-tabs" id="appearanceModes"><button class="seg-tab" type="button" data-mode="light" onclick="setThemeMode('light')"><i class="ti ti-sun"></i> Claro</button><button class="seg-tab" type="button" data-mode="dark" onclick="setThemeMode('dark')"><i class="ti ti-moon"></i> Escuro</button><button class="seg-tab" type="button" data-mode="auto" onclick="setThemeMode('auto')"><i class="ti ti-device-desktop"></i> Automático</button></div><p style="font-size:12px;color:var(--text3);margin-top:.5rem">Só para você. Automático segue o modo do celular ou computador.</p></div>
       </div>
     </div>
     <div class="settings-panel" id="corDestaquePanel">
-      <div class="card-label">Cor de destaque</div>
+      <div class="card-label">Cor do sistema (só para você)</div>
       <div class="color-swatches" id="colorSwatches"></div>
     </div>
     <div class="settings-panel" id="meusDadosPanel" style="display:none;">
@@ -1890,27 +1889,19 @@ function statusBadge(s){return s==='comprado'?badge('badge-comprado','✓ Compra
 function showToast(msg){const t=el('toast');t.textContent=msg;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),2200);}
 
 /* ── THEME ── */
-function toggleTheme(){
-  const theme=el('darkToggle').checked?'dark':'light';
-  document.documentElement.dataset.theme=theme;
-  try{
-    const chave=chaveLS('ceasa_theme');
-    localStorage.setItem(chave,theme);
-    localStorage.setItem('ceasa_theme_last',theme); // chute rápido pra próxima carga da página, ver script no <head>
-    // Confere se realmente gravou (alguns navegadores — modo privado, "impedir
-    // rastreamento entre sites" em certas configs — aceitam o setItem sem erro
-    // mas não persistem nada). Sem essa checagem, uma falha assim é 100%
-    // silenciosa: a tela muda na hora (linha acima), mas não volta a abrir
-    // nesse tema depois, e ninguém percebe o motivo.
-    if(localStorage.getItem(chave)!==theme){
-      showToast('Tema mudou aqui, mas o navegador não deixou salvar a preferência — pode voltar a abrir escuro da próxima vez. Se estiver em aba anônima/privada, isso é esperado.');
-    }
-  }catch(e){
-    showToast('Tema mudou aqui, mas não deu pra salvar a preferência nesse navegador — pode voltar a abrir escuro da próxima vez.');
-  }
+let themeMode='dark';
+function applyThemeMode(mode){
+  themeMode=['light','dark','auto'].includes(mode)?mode:'dark';
+  document.documentElement.dataset.theme=themeMode==='auto'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):themeMode;
+  document.querySelectorAll('#appearanceModes [data-mode]').forEach(b=>{b.classList.toggle('active',b.dataset.mode===themeMode);b.setAttribute('aria-pressed',String(b.dataset.mode===themeMode));});
   if(corDestaqueAtual)aplicarCorDestaque(corDestaqueAtual);
-  salvarTemaNoBanco(theme);
 }
+function setThemeMode(mode){
+  applyThemeMode(mode);
+  try{localStorage.setItem(chaveLS('ceasa_theme'),themeMode);localStorage.setItem('ceasa_theme_last',themeMode);}catch(e){showToast('Não foi possível salvar o tema neste navegador.');}
+  salvarTemaNoBanco(themeMode);
+}
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{if(themeMode==='auto')applyThemeMode('auto');});
 async function salvarTemaNoBanco(theme){
   // Grava na conta (perfis.tema) pra acompanhar o usuário em qualquer navegador/
   // aparelho — o localStorage acima é só cache local pra aplicar instantâneo sem
@@ -1922,13 +1913,12 @@ async function salvarTemaNoBanco(theme){
   }catch(e){}
 }
 function loadTheme(){
+  applyThemeMode('dark');
   try{
     const saved=localStorage.getItem(chaveLS('ceasa_theme'));
     if(saved){
-      document.documentElement.dataset.theme=saved;
+      applyThemeMode(saved);
       localStorage.setItem('ceasa_theme_last',saved);
-      const tog=el('darkToggle');
-      if(tog)tog.checked=(saved==='dark');
     }
   }catch(e){}
 }
