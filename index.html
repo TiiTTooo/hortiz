@@ -1049,14 +1049,17 @@ button{font-family:inherit;font-size:14px;font-weight:600;cursor:pointer;border-
 
         <!-- Filtro -->
         <div style="display:flex;gap:8px;margin-bottom:.75rem;flex-wrap:wrap;">
-          <input id="masterBusca" placeholder="Buscar loja…" oninput="renderMasterLista()" style="flex:2;min-width:160px;"/>
+          <input id="masterBusca" placeholder="Buscar loja ou dono…" oninput="renderMasterLista()" style="flex:2;min-width:160px;"/>
           <select id="masterFiltroStatus" onchange="renderMasterLista()" style="flex:1;min-width:130px;">
             <option value="">Todos os status</option>
             <option value="trial">Em trial</option>
             <option value="ativa">Ativas</option>
             <option value="vencida">Vencidas</option>
             <option value="cancelada">Canceladas</option>
+            <option value="isenta">Vinculadas</option>
+            <option value="sem_assinatura">Sem assinatura</option>
           </select>
+          <button class="btn-ghost" onclick="renderMaster(true)">Atualizar</button>
         </div>
 
         <!-- Lista de lojas -->
@@ -2773,7 +2776,9 @@ function dispensarSubWall(){
 }
 async function checkSubscription(){
   try{
-    const {data:subRows}=await db.rpc('status_assinatura_efetiva',{p_loja_id:currentLojaId});
+    const {data:subRows,error:subError}=await db.rpc('status_assinatura_efetiva',{p_loja_id:currentLojaId});
+    if(subError)throw subError;
+    if(!subRows?.length)throw new Error('Assinatura não encontrada');
     const sub=subRows&&subRows[0];
     if(sub){
       const hoje=new Date().toISOString().split('T')[0];
@@ -2808,7 +2813,7 @@ async function checkSubscription(){
       } else {
         subscription.status='expired';
       }
-      subscription.valorMensal=parseFloat(sub.valor_mensal)||250;
+      subscription.valorMensal=Number(sub.valor_mensal??250);
       subscription.plano=sub.plano||'mensal';
     }
   }catch(e){
@@ -6201,9 +6206,10 @@ async function carregarDadosMaster(){
     }
   }catch(e){}
   // Carregar todas as lojas + assinaturas
-  const {data:lojasData}=await db.from('lojas').select('*').order('id');
-  const {data:subsData}=await db.from('assinaturas').select('*');
-  const {data:donosData}=await db.from('loja_membros').select('loja_id, perfis(nome)').eq('role','owner');
+  const {data:lojasData,error:lojasErro}=await db.from('lojas').select('*').order('id');
+  const {data:subsData,error:subsErro}=await db.from('assinaturas').select('*');
+  const {data:donosData,error:donosErro}=await db.from('loja_membros').select('loja_id, perfis(nome)').eq('role','owner');
+  if(lojasErro||subsErro||donosErro){masterDadosCarregados=false;el('masterLista').textContent='Falha ao consultar dados. Tente atualizar.';for(const id of ['mTotalLojas','mAtivas','mTrial','mVencidas','mMRR'])el(id).textContent='—';return false;}
   if(!lojasData){el('masterLista').innerHTML='<div class="empty">Erro ao carregar dados.</div>';return false;}
   const donoNomePorLoja={};
   (donosData||[]).forEach(d=>{if(d.perfis&&d.perfis.nome)donoNomePorLoja[d.loja_id]=d.perfis.nome;});
@@ -6217,11 +6223,39 @@ async function carregarDadosMaster(){
 }
 async function renderMaster(forcar){
   if(!currentUser||!currentUser.isAdmin)return;
-  if(!masterDadosCarregados||forcar){
-    const ok=await carregarDadosMaster();
-    if(!ok)return;
-  }
+  const ok=await carregarDadosMaster();
+  if(!ok)return;
   renderMasterLista();
+}
+function masterStatusEfetivo(sub){
+  if(!sub)return 'sem_assinatura';
+  if(sub.status==='ativa'&&sub.proxima_cobranca&&sub.proxima_cobranca<todayStr())return 'vencida';
+  if(sub.status==='trial'&&sub.trial_fim&&sub.trial_fim<todayStr())return 'vencida';
+  return sub.status;
+}
+function atualizarTotaisMaster(){
+  const data=todasLojas;
+  // Totalizadores (ignora lojas desativadas)
+  const dataAtivas=data.filter(l=>l.ativa!==false);
+  let ativas=0,trial=0,vencidas=0,mrr=0;
+  dataAtivas.forEach(l=>{
+    const sub=l.assinaturas&&l.assinaturas[0];
+    if(!sub)return;
+    // "ativa" com vencimento mensal. já no passado não é confiável de verdade (o
+    // webhook pode nunca ter avisado) — mesma regra do status_assinatura_efetiva()
+    // no banco, replicada aqui porque esse painel lê o status bruto da tabela
+    // assinaturas, sem passar pela RPC.
+    const vencidaDeVerdade=sub.status==='ativa'&&sub.proxima_cobranca&&sub.proxima_cobranca<todayStr();
+    const statusEfetivo=masterStatusEfetivo(sub);
+    if(statusEfetivo==='ativa'){ativas++;mrr+=Number(sub.valor_mensal??250);}
+    else if(statusEfetivo==='trial')trial++;
+    else if(statusEfetivo==='vencida')vencidas++;
+  });
+  el('mTotalLojas').textContent=dataAtivas.length;
+  el('mAtivas').textContent=ativas;
+  el('mTrial').textContent=trial;
+  el('mVencidas').textContent=vencidas;
+  el('mMRR').textContent=fmt(mrr);
 }
 function renderMasterLista(){
   const data=todasLojas;
@@ -6235,32 +6269,12 @@ function renderMasterLista(){
     ||a.nome.localeCompare(b.nome,'pt-BR',{sensitivity:'base'})
   ).filter(l=>{
     const sub=l.assinaturas&&l.assinaturas[0];
-    const status=sub?sub.status:'sem_assinatura';
-    const nomeOk=!busca||l.nome.toLowerCase().includes(busca);
+    const status=masterStatusEfetivo(sub);
+    const nomeOk=!busca||l.nome.toLowerCase().includes(busca)||l.donoNome.toLowerCase().includes(busca);
     const statusOk=!filtroStatus||(filtroStatus==='ativa'?status==='ativa':status===filtroStatus);
     return nomeOk&&statusOk;
   });
-  // Totalizadores (ignora lojas desativadas)
-  const dataAtivas=data.filter(l=>l.ativa!==false);
-  let ativas=0,trial=0,vencidas=0,mrr=0;
-  dataAtivas.forEach(l=>{
-    const sub=l.assinaturas&&l.assinaturas[0];
-    if(!sub)return;
-    // "ativa" com vencimento mensal. já no passado não é confiável de verdade (o
-    // webhook pode nunca ter avisado) — mesma regra do status_assinatura_efetiva()
-    // no banco, replicada aqui porque esse painel lê o status bruto da tabela
-    // assinaturas, sem passar pela RPC.
-    const vencidaDeVerdade=sub.status==='ativa'&&sub.proxima_cobranca&&sub.proxima_cobranca<todayStr();
-    const statusEfetivo=vencidaDeVerdade?'vencida':sub.status;
-    if(statusEfetivo==='ativa'){ativas++;mrr+=parseFloat(sub.valor_mensal||250);}
-    else if(statusEfetivo==='trial')trial++;
-    else if(statusEfetivo==='vencida')vencidas++;
-  });
-  el('mTotalLojas').textContent=dataAtivas.length;
-  el('mAtivas').textContent=ativas;
-  el('mTrial').textContent=trial;
-  el('mVencidas').textContent=vencidas;
-  el('mMRR').textContent=fmt(mrr);
+  atualizarTotaisMaster();
 
   if(!filtradas.length){el('masterLista').innerHTML='<div class="empty">Nenhuma loja encontrada.</div>';return;}
 
@@ -6271,20 +6285,20 @@ function renderMasterLista(){
     // como vencida de verdade, em vez do rótulo "Ativa" desatualizado. O <select> de
     // edição continua mostrando o status bruto (é o que de fato está salvo).
     const vencidaDeVerdade=status==='ativa'&&sub&&sub.proxima_cobranca&&sub.proxima_cobranca<todayStr();
-    const statusExibido=vencidaDeVerdade?'vencida':status;
+    const statusExibido=masterStatusEfetivo(sub);
     const statusLabel={trial:'⏳ Trial',ativa:'✅ Ativa',isenta:'🔗 Vinculada (sem cobrança)',vencida:'🔴 Vencida',cancelada:'⚫ Cancelada',sem_assinatura:'⚪ Sem assinatura'};
     const statusCor={trial:'var(--amber)',ativa:'var(--accent)',isenta:'var(--blue)',vencida:'var(--red)',cancelada:'var(--text3)',sem_assinatura:'var(--text3)'};
-    const valor=sub?parseFloat(sub.valor_mensal||250):250;
+    const valor=sub?Number(sub.valor_mensal??250):250;
     const plano=sub?sub.plano:'mensal';
     const trialFim=sub?sub.trial_fim:'—';
     const cabecalhoGrupo=(i===0||filtradas[i-1].donoNome!==l.donoNome)
-      ?`<div style="font-size:12px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:.04em;margin:${i===0?'0':'1.25rem'} 0 .5rem;padding-bottom:4px;border-bottom:1px solid var(--border);"><i class="ti ti-user"></i> ${l.donoNome.replace('zzz — ','')}</div>`
+      ?`<div style="font-size:12px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:.04em;margin:${i===0?'0':'1.25rem'} 0 .5rem;padding-bottom:4px;border-bottom:1px solid var(--border);"><i class="ti ti-user"></i> ${esc(l.donoNome.replace('zzz — ',''))}</div>`
       :'';
     return `${cabecalhoGrupo}<div style="background:var(--bg2);border:1px solid ${l.ativa===false?'var(--red)':'var(--border)'};border-radius:var(--radius);padding:1rem;margin-bottom:.625rem;${l.ativa===false?'opacity:.75;':''}">
       <div style="display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:.5rem;margin-bottom:.75rem;">
         <div>
           <div style="font-size:15px;font-weight:700;">${esc(l.nome)}${l.ativa===false?' <span style="font-size:11px;font-weight:700;color:var(--red);background:var(--red-bg);padding:2px 8px;border-radius:10px;margin-left:4px;">DESATIVADA</span>':''}</div>
-          <div style="font-size:12px;color:var(--text2);">${l.endereco||'—'} · ID: ${l.id}</div>
+          <div style="font-size:12px;color:var(--text2);">${esc(l.endereco||'—')} · ID: ${l.id}</div>
         </div>
         <span style="font-size:12px;font-weight:700;color:${statusCor[statusExibido]||'var(--text2)'};">${statusLabel[statusExibido]||statusExibido}${vencidaDeVerdade?' <span style="font-size:10px;font-weight:700;color:var(--red);">(venceu '+sub.proxima_cobranca.split('-').reverse().join('/')+')</span>':''}</span>
       </div>
@@ -6421,6 +6435,10 @@ async function salvarConfigLoja(lojaId){
       updated_at:new Date().toISOString()
     },{onConflict:'loja_id'});
     if(error){showToast(traduzErro(error,'Erro: '));return;}
+    masterDadosCarregados=false;
+    const loja=todasLojas.find(l=>l.id===lojaId);
+    if(loja)loja.assinaturas=[{...(loja.assinaturas[0]||{}),loja_id:lojaId,valor_mensal:valor,plano,trial_fim:trialFim,proxima_cobranca:proximaCobranca,status,vinculada_loja_id:vinculadaLojaId}];
+    atualizarTotaisMaster();
     showToast('✅ Configuração salva! R$ '+valor+'/mês · '+status);
     // Não recarrega o painel inteiro aqui de propósito — isso reconstrói a lista inteira
     // a partir do banco e apagava qualquer valor que você já tivesse digitado (mas ainda
