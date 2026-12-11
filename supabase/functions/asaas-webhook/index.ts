@@ -107,17 +107,19 @@ Deno.serve(async (req: Request) => {
       const { error: erroAtivar } = await supabase
         .from('assinaturas')
         .update({ status: 'ativa', proxima_cobranca: proximaData, updated_at: new Date().toISOString() })
-        .eq('loja_id', sub.loja_id);
+        .eq('id', sub.id);
       if (erroAtivar) {
         console.error('Erro ao ativar assinatura via webhook:', erroAtivar.message, 'loja_id:', sub.loja_id);
+        return new Response(JSON.stringify({ error: 'Falha ao atualizar assinatura' }), { status: 500 });
       }
     } else if (evento === 'PAYMENT_OVERDUE') {
       const { error: erroVencer } = await supabase
         .from('assinaturas')
         .update({ status: 'vencida', updated_at: new Date().toISOString() })
-        .eq('loja_id', sub.loja_id);
+        .eq('id', sub.id);
       if (erroVencer) {
         console.error('Erro ao marcar assinatura vencida via webhook:', erroVencer.message, 'loja_id:', sub.loja_id);
+        return new Response(JSON.stringify({ error: 'Falha ao atualizar assinatura' }), { status: 500 });
       }
     } else if (evento === 'PAYMENT_REFUNDED' || evento === 'PAYMENT_CHARGEBACK_REQUESTED' || evento === 'PAYMENT_CHARGEBACK_DISPUTE') {
       // Pagamento estornado ou contestado depois de já ter sido confirmado —
@@ -125,9 +127,10 @@ Deno.serve(async (req: Request) => {
       const { error: erroEstorno } = await supabase
         .from('assinaturas')
         .update({ status: 'vencida', updated_at: new Date().toISOString() })
-        .eq('loja_id', sub.loja_id);
+        .eq('id', sub.id);
       if (erroEstorno) {
         console.error('Erro ao marcar assinatura como vencida após estorno/chargeback:', erroEstorno.message, 'loja_id:', sub.loja_id);
+        return new Response(JSON.stringify({ error: 'Falha ao atualizar assinatura' }), { status: 500 });
       }
     }
 
@@ -135,6 +138,7 @@ Deno.serve(async (req: Request) => {
     const { error: erroHistorico } = await supabase.from('cobranças').insert({
       loja_id: sub.loja_id,
       assinatura_id: sub.id,
+      asaas_charge_id: payment.id ?? null,
       valor: payment.value,
       status: evento,
       vencimento: payment.dueDate,
