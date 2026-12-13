@@ -332,7 +332,8 @@ button{font-family:inherit;font-size:14px;font-weight:600;cursor:pointer;border-
 ::-webkit-scrollbar-thumb{background:var(--border2);border-radius:2px;}
 .appearance-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.appearance-choice{background:var(--bg2);color:var(--text);border:1px solid var(--border2);border-radius:9px;min-height:83px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;padding:9px;font:inherit;font-size:12px;cursor:pointer}.appearance-choice.selected{outline:2px solid var(--accent);outline-offset:-2px}.appearance-choice .swatch{width:25px;height:25px;border-radius:50%;border:0;display:block}.appearance-choice small{font-size:10px;color:var(--text2);min-height:12px}.login-intro{margin-bottom:1.25rem}.login-intro h1{font-size:25px;line-height:1.25;letter-spacing:-.5px;margin-bottom:8px}.login-intro p{font-size:13px;line-height:1.5;color:var(--text2)}#loginScreen{background:radial-gradient(ellipse at 15% 15%,var(--accent-bg),transparent 55%),var(--bg)}.login-box{max-width:460px;padding:2rem;box-shadow:var(--shadow)}.login-box .btn-primary{min-height:44px}.login-logo{margin-bottom:1rem}
 /* Atualizar puxando para baixo: indicador sobreposto, sem deslocar o cabeçalho. */
-@media(pointer:coarse){html,body,#appShell,main{overscroll-behavior-y:none}}
+/* O gesto personalizado fica no cabeçalho; a rolagem do conteúdo fica nativa. */
+@media(pointer:coarse){#appShell>header{touch-action:pan-x pinch-zoom}#mainContent{min-width:0;-webkit-overflow-scrolling:touch}}
 #pullRefreshHint{position:fixed;top:calc(env(safe-area-inset-top,0px) + 12px);left:50%;transform:translate(-50%,-140%);opacity:0;display:flex;align-items:center;gap:8px;pointer-events:none;z-index:180;background:var(--bg2);border:1px solid var(--border);box-shadow:var(--shadow);color:var(--accent);padding:10px 16px;border-radius:30px;font-size:12px;font-weight:600;white-space:nowrap;transition:opacity .15s,transform .15s}
 #pullRefreshHint.visible{transform:translate(-50%,0);opacity:1}
 #pullRefreshHint.loading i{animation:pullRefreshSpin .8s linear infinite}
@@ -1429,6 +1430,7 @@ button{font-family:inherit;font-size:14px;font-weight:600;cursor:pointer;border-
       <div class="card-label">Cor do sistema (só para você)</div>
       <div class="color-swatches" id="colorSwatches"></div>
     </div>
+    <div class="settings-panel"><p style="font-size:11px;color:var(--text3);margin-bottom:8px">Versão: 2026.12.13-r2</p><p style="font-size:12px;color:var(--text2);margin-bottom:8px">No celular, puxe o cabeçalho para baixo no topo da página para atualizar.</p><button type="button" class="btn-ghost" style="width:100%;justify-content:center" onclick="if(confirm('Atualizar o Hortiz? Alterações não salvas podem ser perdidas.'))location.reload()"><i class="ti ti-refresh"></i> Atualizar aplicativo</button></div>
     <div class="settings-panel" id="meusDadosPanel" style="display:none;">
       <div class="card-label">Meus dados</div>
       <div class="field-group"><label>Meu CPF</label><input id="meuCpfInput" placeholder="000.000.000-00"/></div>
@@ -8671,7 +8673,8 @@ function pullRefreshDirection(dx,dy){
 }
 function initPullRefresh(){
   const shell=el('appShell'),hint=el('pullRefreshHint');
-  if(!shell||!hint)return;
+  const header=shell?.querySelector(':scope > header');
+  if(!shell||!hint||!header)return;
   const label=hint.querySelector('span'),ico=hint.querySelector('i');
   const threshold=80;
   let start=null,distance=0,refreshing=false;
@@ -8689,7 +8692,7 @@ function initPullRefresh(){
     return true;
   }
   function blocked(){
-    return !currentUser||sidebarOpen||!!document.querySelector('.modal-overlay.open')||masterSalvando.size>0;
+    return !currentUser||sidebarOpen||!!document.querySelector('.modal-overlay.open')||masterSalvando.size>0||!!document.activeElement?.matches('input,textarea,select,[contenteditable=true]');
   }
   function reset(){
     start=null;distance=0;
@@ -8708,15 +8711,15 @@ function initPullRefresh(){
     }
     return false;
   }
-  shell.addEventListener('touchstart',e=>{
+  header.addEventListener('touchstart',e=>{
     if(refreshing||blocked()||e.touches.length!==1){reset();return;}
     const target=e.target;
-    if(!(target instanceof Element)||target.closest('input,textarea,select,button,a,[contenteditable],#sidebar,nav')||!atTop(target)){reset();return;}
+    if(!(target instanceof Element)||target.closest('input,textarea,select,button,a,[contenteditable],.loja-badge,#sidebar,nav')||!atTop(target)||el('mainContent').scrollTop>2){reset();return;}
     const t=e.touches[0];start={x:t.clientX,y:t.clientY,id:t.identifier};distance=0;
   },{passive:true});
-  shell.addEventListener('touchmove',e=>{
+  header.addEventListener('touchmove',e=>{
     if(!start||refreshing)return;
-    if(e.touches.length!==1||blocked()){reset();return;}
+    if(e.touches.length!==1||blocked()||!atTop(header)||el('mainContent').scrollTop>2){reset();return;}
     const t=e.touches[0];
     if(t.identifier!==start.id){reset();return;}
     const dy=t.clientY-start.y,dx=t.clientX-start.x;
@@ -8730,12 +8733,13 @@ function initPullRefresh(){
     ico.className=distance>=threshold?'ti ti-refresh':'ti ti-arrow-down';
     label.textContent=distance>=threshold?'Solte para atualizar':'Puxe para atualizar';
   },{passive:false});
-  shell.addEventListener('touchcancel',reset,{passive:true});
-  shell.addEventListener('touchend',()=>{
+  header.addEventListener('touchcancel',reset,{passive:true});
+  header.addEventListener('touchend',()=>{
     if(!start||refreshing){reset();return;}
     const ready=distance>=threshold&&!blocked();
     reset();
     if(!ready)return;
+    if(!navigator.onLine){showToast('Sem conexão. Tente novamente.');return;}
     if(unsaved()&&!window.confirm('Atualizar agora? Alterações ainda não salvas podem ser perdidas.'))return;
     refreshing=true;
     ico.className='ti ti-loader-2';label.textContent='Atualizando…';
