@@ -6191,7 +6191,7 @@ async function renderMaster(forcar){
   }
   renderMasterLista();
 }
-function renderMasterLista(){
+function renderMasterLista(lojaSalvaId=null){
   const data=todasLojas;
   const busca=(el('masterBusca').value||'').toLowerCase();
   const filtroStatus=el('masterFiltroStatus').value;
@@ -6232,7 +6232,7 @@ function renderMasterLista(){
 
   if(!filtradas.length){el('masterLista').innerHTML='<div class="empty">Nenhuma loja encontrada.</div>';return;}
 
-  el('masterLista').innerHTML=filtradas.map((l,i)=>{
+  const html=filtradas.map((l,i)=>{
     const sub=l.assinaturas&&l.assinaturas[0];
     const status=sub?sub.status:'sem_assinatura';
     // Mesma regra do totalizador acima: "ativa" com vencimento já passado é exibida
@@ -6248,7 +6248,7 @@ function renderMasterLista(){
     const cabecalhoGrupo=(i===0||filtradas[i-1].donoNome!==l.donoNome)
       ?`<div style="font-size:12px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:.04em;margin:${i===0?'0':'1.25rem'} 0 .5rem;padding-bottom:4px;border-bottom:1px solid var(--border);"><i class="ti ti-user"></i> ${esc(l.donoNome.replace('zzz — ',''))}</div>`
       :'';
-    return `${cabecalhoGrupo}<div style="background:var(--bg2);border:1px solid ${l.ativa===false?'var(--red)':'var(--border)'};border-radius:var(--radius);padding:1rem;margin-bottom:.625rem;${l.ativa===false?'opacity:.75;':''}">
+    return `${cabecalhoGrupo}<div data-master-loja="${l.id}" style="background:var(--bg2);border:1px solid ${l.ativa===false?'var(--red)':'var(--border)'};border-radius:var(--radius);padding:1rem;margin-bottom:.625rem;${l.ativa===false?'opacity:.75;':''}">
       <div style="display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:.5rem;margin-bottom:.75rem;">
         <div>
           <div style="font-size:15px;font-weight:700;">${esc(l.nome)}${l.ativa===false?' <span style="font-size:11px;font-weight:700;color:var(--red);background:var(--red-bg);padding:2px 8px;border-radius:10px;margin-left:4px;">DESATIVADA</span>':''}</div>
@@ -6302,6 +6302,19 @@ function renderMasterLista(){
       ${sub&&sub.asaas_sub_id?'<p style="font-size:11px;color:var(--text3);margin-top:.375rem;">Asaas ID: '+sub.asaas_sub_id+'</p>':''}
     </div>`;
   }).join('');
+  const lista=el('masterLista');
+  if(lojaSalvaId===null){lista.innerHTML=html;return;}
+  // Reutiliza os cartões das outras lojas, incluindo campos editados e ainda não salvos.
+  // Só o cartão confirmado pelo banco é reconstruído; filtros e totais são recalculados.
+  const template=document.createElement('template');
+  template.innerHTML=html;
+  const existentes=new Map([...lista.querySelectorAll('[data-master-loja]')].map(card=>[card.dataset.masterLoja,card]));
+  template.content.querySelectorAll('[data-master-loja]').forEach(card=>{
+    if(card.dataset.masterLoja===String(lojaSalvaId))return;
+    const anterior=existentes.get(card.dataset.masterLoja);
+    if(anterior)card.replaceWith(anterior);
+  });
+  lista.replaceChildren(template.content);
 }
 
 async function excluirLojaDefinitivamenteMaster(lojaId,nomeLoja){
@@ -6358,7 +6371,9 @@ function atualizarVinculoMasterWrap(lojaId){
   const wrap=document.getElementById('masterVinculoWrap_'+lojaId);
   if(statusEl&&wrap)wrap.style.display=statusEl.value==='isenta'?'':'none';
 }
+const masterSalvando=new Set();
 async function salvarConfigLoja(lojaId){
+  if(!currentUser?.isAdmin||masterSalvando.has(lojaId))return;
   const valEl=document.getElementById('masterVal_'+lojaId);
   const planoEl=document.getElementById('masterPlano_'+lojaId);
   const trialEl=document.getElementById('masterTrial_'+lojaId);
@@ -6377,8 +6392,12 @@ async function salvarConfigLoja(lojaId){
     return;
   }
   const vinculadaLojaId=(status==='isenta'&&vinculoEl&&vinculoEl.value)?parseInt(vinculoEl.value):null;
+  const card=valEl.closest('[data-master-loja]');
+  const controles=card?[...card.querySelectorAll('input,select,button')].filter(n=>!n.disabled):[];
+  masterSalvando.add(lojaId);
+  controles.forEach(n=>n.disabled=true);
   try{
-    const {error}=await db.from('assinaturas').upsert({
+    const {data:salva,error}=await db.from('assinaturas').upsert({
       loja_id:lojaId,
       valor_mensal:valor,
       plano:plano,
@@ -6387,15 +6406,19 @@ async function salvarConfigLoja(lojaId){
       status:status,
       vinculada_loja_id:vinculadaLojaId,
       updated_at:new Date().toISOString()
-    },{onConflict:'loja_id'});
-    if(error){showToast(traduzErro(error,'Erro: '));return;}
-    masterDadosCarregados=false;
-    showToast('✅ Configuração salva! R$ '+valor+'/mês · '+status);
-    // Não recarrega o painel inteiro aqui de propósito — isso reconstrói a lista inteira
-    // a partir do banco e apagava qualquer valor que você já tivesse digitado (mas ainda
-    // não salvo) em OUTRA loja da lista, sem avisar. Se quiser ver os cards de resumo do
-    // topo (Total de lojas, MRR etc.) atualizados, troca de aba e volta pra Master.
+    },{onConflict:'loja_id'}).select('*').single();
+    if(error||!salva){showToast(error?traduzErro(error,'Erro: '):'Não foi possível confirmar o salvamento. Atualize os dados.');return;}
+    const loja=todasLojas.find(l=>String(l.id)===String(lojaId));
+    if(loja){
+      loja.assinaturas=[salva];
+      renderMasterLista(lojaId);
+    }else{
+      masterDadosCarregados=false;
+    }
+    // Confirma apenas a configuração local da assinatura, sem registrar pagamento no Asaas.
+    showToast('✅ Configuração salva! R$ '+Number(salva.valor_mensal??0)+'/mês');
   }catch(e){showToast(traduzErro(e,'Erro ao salvar: '));}
+  finally{masterSalvando.delete(lojaId);controles.forEach(n=>n.disabled=false);}
 }
 
 async function mensagemErroFuncao(error){
