@@ -331,6 +331,13 @@ button{font-family:inherit;font-size:14px;font-weight:600;cursor:pointer;border-
 ::-webkit-scrollbar-track{background:transparent;}
 ::-webkit-scrollbar-thumb{background:var(--border2);border-radius:2px;}
 .appearance-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.appearance-choice{background:var(--bg2);color:var(--text);border:1px solid var(--border2);border-radius:9px;min-height:83px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;padding:9px;font:inherit;font-size:12px;cursor:pointer}.appearance-choice.selected{outline:2px solid var(--accent);outline-offset:-2px}.appearance-choice .swatch{width:25px;height:25px;border-radius:50%;border:0;display:block}.appearance-choice small{font-size:10px;color:var(--text2);min-height:12px}.login-intro{margin-bottom:1.25rem}.login-intro h1{font-size:25px;line-height:1.25;letter-spacing:-.5px;margin-bottom:8px}.login-intro p{font-size:13px;line-height:1.5;color:var(--text2)}#loginScreen{background:radial-gradient(ellipse at 15% 15%,var(--accent-bg),transparent 55%),var(--bg)}.login-box{max-width:460px;padding:2rem;box-shadow:var(--shadow)}.login-box .btn-primary{min-height:44px}.login-logo{margin-bottom:1rem}
+/* Atualizar puxando para baixo: indicador sobreposto, sem deslocar o cabeçalho. */
+@media(pointer:coarse){html,body,#appShell,main{overscroll-behavior-y:none}}
+#pullRefreshHint{position:fixed;top:calc(env(safe-area-inset-top,0px) + 12px);left:50%;transform:translate(-50%,-140%);opacity:0;display:flex;align-items:center;gap:8px;pointer-events:none;z-index:180;background:var(--bg2);border:1px solid var(--border);box-shadow:var(--shadow);color:var(--accent);padding:10px 16px;border-radius:30px;font-size:12px;font-weight:600;white-space:nowrap;transition:opacity .15s,transform .15s}
+#pullRefreshHint.visible{transform:translate(-50%,0);opacity:1}
+#pullRefreshHint.loading i{animation:pullRefreshSpin .8s linear infinite}
+@keyframes pullRefreshSpin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){#pullRefreshHint{transition:none}#pullRefreshHint.loading i{animation:none}}
 </style>
 </head>
 <body>
@@ -387,6 +394,7 @@ button{font-family:inherit;font-size:14px;font-weight:600;cursor:pointer;border-
 
 <!-- ════ APP ════ -->
 <div id="appShell">
+  <div id="pullRefreshHint" role="status" aria-live="polite"><i class="ti ti-arrow-down" aria-hidden="true"></i><span>Puxe para atualizar</span></div>
   <header>
     <div style="display:flex;align-items:center;gap:8px;min-width:0;overflow:hidden;">
       <button class="icon-btn" onclick="toggleSidebar()" title="Menu lateral" style="flex-shrink:0;"><i class="ti ti-layout-sidebar"></i></button>
@@ -8654,6 +8662,89 @@ async function precosResetar(pid){
   showToast('Margem resetada para o padrão global');
   const {error:_e3}=await db.from('margens_custom').delete().eq('loja_id',currentLojaId).eq('produto',prod);if(_e3)showToast(traduzErro(_e3,'Erro ao resetar no banco: '));
 }
+
+/* ── PULL TO REFRESH (celular / PWA) ── */
+function pullRefreshDirection(dx,dy){
+  if(Math.abs(dx)>12&&Math.abs(dx)>Math.abs(dy))return 'cancel';
+  if(dy < -8)return 'cancel';
+  return dy>10&&dy>Math.abs(dx)*1.2?'pull':'wait';
+}
+function initPullRefresh(){
+  const shell=el('appShell'),hint=el('pullRefreshHint');
+  if(!shell||!hint)return;
+  const label=hint.querySelector('span'),ico=hint.querySelector('i');
+  const threshold=80;
+  let start=null,distance=0,refreshing=false;
+  let changedFields=new Set();
+  const markChanged=e=>{
+    if(e.target.matches('input,select,textarea,[contenteditable="true"]'))changedFields.add(e.target);
+  };
+  shell.addEventListener('input',markChanged);
+  shell.addEventListener('change',markChanged);
+  function atTop(target){
+    if(Math.max(window.scrollY||0,document.scrollingElement?.scrollTop||0)>2)return false;
+    for(let node=target;node&&node!==document.body;node=node.parentElement){
+      if(node.scrollTop>2)return false;
+    }
+    return true;
+  }
+  function blocked(){
+    return !currentUser||sidebarOpen||!!document.querySelector('.modal-overlay.open')||masterSalvando.size>0;
+  }
+  function reset(){
+    start=null;distance=0;
+    hint.classList.remove('visible','loading');
+  }
+  function unsaved(){
+    for(const node of changedFields){
+      if(!node.isConnected){changedFields.delete(node);continue;}
+      // Cartões do Master são substituídos após salvar; campos de busca não são edições.
+      if(node.id==='masterBusca'||node.id==='masterFiltroStatus')continue;
+      if(node.closest('[data-master-loja]')){
+        if(node.tagName==='SELECT'){
+          if([...node.options].some(o=>o.selected!==o.defaultSelected))return true;
+        }else if(node.value!==node.defaultValue)return true;
+      }else return true;
+    }
+    return false;
+  }
+  shell.addEventListener('touchstart',e=>{
+    if(refreshing||blocked()||e.touches.length!==1){reset();return;}
+    const target=e.target;
+    if(!(target instanceof Element)||target.closest('input,textarea,select,button,a,[contenteditable],#sidebar,nav')||!atTop(target)){reset();return;}
+    const t=e.touches[0];start={x:t.clientX,y:t.clientY,id:t.identifier};distance=0;
+  },{passive:true});
+  shell.addEventListener('touchmove',e=>{
+    if(!start||refreshing)return;
+    if(e.touches.length!==1||blocked()){reset();return;}
+    const t=e.touches[0];
+    if(t.identifier!==start.id){reset();return;}
+    const dy=t.clientY-start.y,dx=t.clientX-start.x;
+    const direction=pullRefreshDirection(dx,dy);
+    if(direction==='cancel'){reset();return;}
+    if(direction==='wait'){distance=0;hint.classList.remove('visible');return;}
+    if(!e.cancelable){reset();return;}
+    e.preventDefault();
+    distance=dy;
+    hint.classList.add('visible');
+    ico.className=distance>=threshold?'ti ti-refresh':'ti ti-arrow-down';
+    label.textContent=distance>=threshold?'Solte para atualizar':'Puxe para atualizar';
+  },{passive:false});
+  shell.addEventListener('touchcancel',reset,{passive:true});
+  shell.addEventListener('touchend',()=>{
+    if(!start||refreshing){reset();return;}
+    const ready=distance>=threshold&&!blocked();
+    reset();
+    if(!ready)return;
+    if(unsaved()&&!window.confirm('Atualizar agora? Alterações ainda não salvas podem ser perdidas.'))return;
+    refreshing=true;
+    ico.className='ti ti-loader-2';label.textContent='Atualizando…';
+    hint.classList.add('visible','loading');
+    // A sessão, a loja escolhida e a última aba já são restauradas pelo fluxo de login.
+    window.requestAnimationFrame(()=>window.requestAnimationFrame(()=>window.location.reload()));
+  },{passive:true});
+}
+initPullRefresh();
 
 window.addEventListener('load',async function(){
   loadTheme();
