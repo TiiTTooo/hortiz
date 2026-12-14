@@ -1430,7 +1430,7 @@ button{font-family:inherit;font-size:14px;font-weight:600;cursor:pointer;border-
       <div class="card-label">Cor do sistema (só para você)</div>
       <div class="color-swatches" id="colorSwatches"></div>
     </div>
-    <div class="settings-panel"><p style="font-size:11px;color:var(--text3);margin-bottom:8px">Versão: 2026.12.13-r2</p><p style="font-size:12px;color:var(--text2);margin-bottom:8px">No celular, puxe o cabeçalho para baixo no topo da página para atualizar.</p><button type="button" class="btn-ghost" style="width:100%;justify-content:center" onclick="if(confirm('Atualizar o Hortiz? Alterações não salvas podem ser perdidas.'))location.reload()"><i class="ti ti-refresh"></i> Atualizar aplicativo</button></div>
+    <div class="settings-panel"><p style="font-size:11px;color:var(--text3);margin-bottom:8px">Versão: 2026.12.14-r1</p><p style="font-size:12px;color:var(--text2);margin-bottom:8px">No celular, puxe o cabeçalho para baixo no topo da página para atualizar.</p><button type="button" class="btn-ghost" style="width:100%;justify-content:center" onclick="if(confirm('Atualizar o Hortiz? Alterações não salvas podem ser perdidas.'))location.reload()"><i class="ti ti-refresh"></i> Atualizar aplicativo</button></div>
     <div class="settings-panel" id="meusDadosPanel" style="display:none;">
       <div class="card-label">Meus dados</div>
       <div class="field-group"><label>Meu CPF</label><input id="meuCpfInput" placeholder="000.000.000-00"/></div>
@@ -6160,18 +6160,19 @@ function verificarPendentesOntem(){
 
 /* ── INIT ── */
 /* ══ PAINEL MASTER ══ */
-let asaasKey='', asaasModo='sandbox';
+let asaasModo='sandbox';
 
 let masterDadosCarregados=false;
 async function carregarDadosMaster(){
   // Carrega a configuração ATUAL do Asaas (chave e modo) já salva no banco,
   // pra tela nunca mais mostrar "Sandbox" por padrão quando na verdade é Produção.
   try{
-    const {data:configRows}=await db.from('config_sistema').select('chave,valor').in('chave',['asaas_key','asaas_modo']);
-    const keySalva=configRows?.find(c=>c.chave==='asaas_key')?.valor;
+    // A chave do Asaas nunca vem para o navegador: só o modo e os 4 últimos caracteres.
+    const {data:configRows}=await db.from('config_sistema').select('chave,valor').eq('chave','asaas_modo');
     const modoSalvo=configRows?.find(c=>c.chave==='asaas_modo')?.valor;
+    const {data:finalChave}=await db.rpc('asaas_chave_final');
     const keyInput=el('asaasKeyInput');
-    if(keyInput&&keySalva)keyInput.value=keySalva;
+    if(keyInput){keyInput.value='';keyInput.placeholder=finalChave?('Chave salva, termina em '+finalChave+'. Deixe vazio para manter.'):'API Key do Asaas ($aact_...)';}
     const modoInput=el('asaasModoInput');
     if(modoInput&&modoSalvo){
       const opcaoExiste=[...modoInput.options].some(o=>o.value===modoSalvo);
@@ -6483,15 +6484,14 @@ async function gerarCobrancaLoja(lojaId){
 }
 
 async function salvarConfigAsaas(){
-  asaasKey=el('asaasKeyInput').value.trim();
+  const novaChave=el('asaasKeyInput').value.trim();
   asaasModo=el('asaasModoInput').value;
-  if(!asaasKey){showToast('Informe a API Key');return;}
   try{
-    const {error}=await db.from('config_sistema').upsert([
-      {chave:'asaas_key',valor:asaasKey,updated_at:new Date().toISOString()},
-      {chave:'asaas_modo',valor:asaasModo,updated_at:new Date().toISOString()}
-    ],{onConflict:'chave'});
+    // Grava pelo servidor; chave vazia mantém a atual.
+    const {error}=await db.rpc('salvar_config_asaas',{p_key:novaChave||null,p_modo:asaasModo});
     if(error){showToast(traduzErro(error,'Erro ao salvar: '));return;}
+    el('asaasKeyInput').value='';
+    if(novaChave)el('asaasKeyInput').placeholder='Chave salva, termina em '+novaChave.slice(-4)+'. Deixe vazio para manter.';
     showToast('Configuração do Asaas salva!');
   }catch(e){showToast(traduzErro(e,'Erro: '));}
 }
