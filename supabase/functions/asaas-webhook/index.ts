@@ -60,28 +60,14 @@ Deno.serve(async (req: Request) => {
         .maybeSingle();
       sub = data;
     }
-    if (!sub && payment.customer) {
-      // Busca por lista (não .maybeSingle()) de propósito: no modo "cobrar do
-      // dono" várias lojas podem compartilhar o mesmo cliente Asaas, então mais
-      // de uma assinatura pode bater aqui. Ambíguo demais pra ativar uma loja
-      // específica — melhor não ativar nenhuma (fica pendente pra reconciliar
-      // manualmente) do que arriscar liberar acesso pra loja errada.
-      const { data: candidatas } = await supabase
-        .from('assinaturas')
-        .select('*')
-        .eq('asaas_customer_id', payment.customer);
-      if (candidatas && candidatas.length === 1) {
-        sub = candidatas[0];
-      } else if (candidatas && candidatas.length > 1) {
-        console.error(
-          'Webhook Asaas: customer', payment.customer,
-          'bate com', candidatas.length, 'assinaturas diferentes — ambíguo, não ativando nenhuma. Evento:', evento,
-        );
-      }
-    }
     if (!sub) {
       // Não é necessariamente um erro — pode ser evento de outra cobrança avulsa
       return new Response(JSON.stringify({ received: true, aviso: 'assinatura não encontrada' }), { status: 200 });
+    }
+
+    // Ignora eventos antigos de recorrências canceladas e não altera cortesias/vínculos.
+    if (['isenta','cortesia','cancelada'].includes(sub.status)) {
+      return new Response(JSON.stringify({received:true,ignored:true}),{status:200});
     }
 
     // 3) Atualiza o status da assinatura conforme o evento recebido
@@ -107,7 +93,7 @@ Deno.serve(async (req: Request) => {
       const { error: erroAtivar } = await supabase
         .from('assinaturas')
         .update({ status: 'ativa', proxima_cobranca: proximaData, updated_at: new Date().toISOString() })
-        .eq('loja_id', sub.loja_id);
+        .eq('loja_id', sub.loja_id).eq('asaas_sub_id',payment.subscription).not('status','in','(isenta,cortesia,cancelada)');
       if (erroAtivar) {
         console.error('Erro ao ativar assinatura via webhook:', erroAtivar.message, 'loja_id:', sub.loja_id);
       }
@@ -115,7 +101,7 @@ Deno.serve(async (req: Request) => {
       const { error: erroVencer } = await supabase
         .from('assinaturas')
         .update({ status: 'vencida', updated_at: new Date().toISOString() })
-        .eq('loja_id', sub.loja_id);
+        .eq('loja_id', sub.loja_id).eq('asaas_sub_id',payment.subscription).not('status','in','(isenta,cortesia,cancelada)');
       if (erroVencer) {
         console.error('Erro ao marcar assinatura vencida via webhook:', erroVencer.message, 'loja_id:', sub.loja_id);
       }
@@ -125,20 +111,21 @@ Deno.serve(async (req: Request) => {
       const { error: erroEstorno } = await supabase
         .from('assinaturas')
         .update({ status: 'vencida', updated_at: new Date().toISOString() })
-        .eq('loja_id', sub.loja_id);
+        .eq('loja_id', sub.loja_id).eq('asaas_sub_id',payment.subscription).not('status','in','(isenta,cortesia,cancelada)');
       if (erroEstorno) {
         console.error('Erro ao marcar assinatura como vencida após estorno/chargeback:', erroEstorno.message, 'loja_id:', sub.loja_id);
       }
     }
 
     // 4) Guarda um histórico da cobrança
-    const { error: erroHistorico } = await supabase.from('cobranças').insert({
+    const { error: erroHistorico } = await supabase.from('cobranças').upsert({
       loja_id: sub.loja_id,
       assinatura_id: sub.id,
+      asaas_charge_id: payment.id,
       valor: payment.value,
       status: evento,
       vencimento: payment.dueDate,
-    });
+    },{onConflict:'asaas_charge_id,status',ignoreDuplicates:true});
     if (erroHistorico) {
       // Não falha o webhook por causa disso (o status da assinatura já foi
       // atualizado, que é o que importa de verdade) — mas registra o erro
