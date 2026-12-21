@@ -26,8 +26,8 @@ Base levantada pelo histórico da `main` em 15/12; recursos anteriores a 12/2026
 ### Em construção
 | Item | Prova | Origem | Falta |
 | --- | --- | --- | --- |
-| Cortesia por loja e fim das recorrências duplicadas no Asaas (webhook idempotente, conciliação por loja) | PR #4 (ChatGPT, 18/12, aberto): migration `20261218080000_cortesia_individual.sql`, 7 cenários com Asaas simulado | sugestão (ChatGPT 18/12; Tito confirmar se foi pedido dele) | revisão Claude; aplicar a migration só com ok do Tito (clientes pagantes); depois confirmar o encerramento da recorrência no Asaas |
-| Webhook do Asaas: devolver erro para o Asaas reenviar quando o banco falha | PR #1 fechado em 21/12 (Tito): o PR #4 já cobre atualizar pela assinatura certa e guardar o id da cobrança | sugestão (ChatGPT 11/12); Tito 21/12 mandou fechar o #1 e refazer | entra junto com a revisão do PR #4, para não gerar conflito no mesmo arquivo; publicar a função no Supabase depois do merge |
+| Cortesia por loja e fim das recorrências duplicadas no Asaas (webhook idempotente, conciliação por loja) | PR #4 (ChatGPT, 18/12, aberto): migration `20261218080000_cortesia_individual.sql`, 7 cenários com Asaas simulado | sugestão (ChatGPT 18/12; Tito confirmar se foi pedido dele) | revisado pelo Claude em 21/12 (sem bloqueio; ordem: migration → funções → merge); aplicar a migration só com ok do Tito (clientes pagantes); depois confirmar o encerramento da recorrência no Asaas |
+| Webhook do Asaas: devolver erro para o Asaas reenviar quando o banco falha | commit 6e59d94 dentro do PR #4 (o #1 foi fechado em 21/12 a pedido do Tito) | sugestão (ChatGPT 11/12); Tito 21/12 mandou fechar o #1 e refazer | entra com o PR #4; publicar a função `asaas-webhook` no Supabase depois do merge |
 
 ### Planejado (sugestão — Tito confirmar antes de construir)
 | Item | Origem | Motivo |
