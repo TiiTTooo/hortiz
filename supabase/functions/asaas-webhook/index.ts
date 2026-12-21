@@ -96,6 +96,8 @@ Deno.serve(async (req: Request) => {
         .eq('loja_id', sub.loja_id).eq('asaas_sub_id',payment.subscription).not('status','in','(isenta,cortesia,cancelada)');
       if (erroAtivar) {
         console.error('Erro ao ativar assinatura via webhook:', erroAtivar.message, 'loja_id:', sub.loja_id);
+        // 500 faz o Asaas reenviar o evento; sem isso a falha some e a loja fica no status errado.
+        return new Response(JSON.stringify({ error: 'Falha ao atualizar assinatura' }), { status: 500 });
       }
     } else if (evento === 'PAYMENT_OVERDUE') {
       const { error: erroVencer } = await supabase
@@ -104,6 +106,8 @@ Deno.serve(async (req: Request) => {
         .eq('loja_id', sub.loja_id).eq('asaas_sub_id',payment.subscription).not('status','in','(isenta,cortesia,cancelada)');
       if (erroVencer) {
         console.error('Erro ao marcar assinatura vencida via webhook:', erroVencer.message, 'loja_id:', sub.loja_id);
+        // 500 faz o Asaas reenviar o evento; sem isso a falha some e a loja fica no status errado.
+        return new Response(JSON.stringify({ error: 'Falha ao atualizar assinatura' }), { status: 500 });
       }
     } else if (evento === 'PAYMENT_REFUNDED' || evento === 'PAYMENT_CHARGEBACK_REQUESTED' || evento === 'PAYMENT_CHARGEBACK_DISPUTE') {
       // Pagamento estornado ou contestado depois de já ter sido confirmado —
@@ -114,6 +118,8 @@ Deno.serve(async (req: Request) => {
         .eq('loja_id', sub.loja_id).eq('asaas_sub_id',payment.subscription).not('status','in','(isenta,cortesia,cancelada)');
       if (erroEstorno) {
         console.error('Erro ao marcar assinatura como vencida após estorno/chargeback:', erroEstorno.message, 'loja_id:', sub.loja_id);
+        // 500 faz o Asaas reenviar o evento; sem isso a falha some e a loja fica no status errado.
+        return new Response(JSON.stringify({ error: 'Falha ao atualizar assinatura' }), { status: 500 });
       }
     }
 
