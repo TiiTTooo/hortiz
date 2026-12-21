@@ -27,12 +27,12 @@ Base levantada pelo histórico da `main` em 15/12; recursos anteriores a 12/2026
 | Item | Prova | Origem | Falta |
 | --- | --- | --- | --- |
 | Cortesia por loja e fim das recorrências duplicadas no Asaas (webhook idempotente, conciliação por loja) | PR #4 (ChatGPT, 18/12, aberto): migration `20261218080000_cortesia_individual.sql`, 7 cenários com Asaas simulado | sugestão (ChatGPT 18/12; Tito confirmar se foi pedido dele) | revisão Claude; aplicar a migration só com ok do Tito (clientes pagantes); depois confirmar o encerramento da recorrência no Asaas |
-| Webhook do Asaas: atualizar a assinatura pelo id, devolver erro para o Asaas reenviar e guardar o id da cobrança | PR #1 (rascunho de 11/12, 7 commits atrás da `main`, com conflito) | sugestão (ChatGPT 11/12) | Tito decidir: fechar o #1 e refazer só essa parte; publicar a função no Supabase depois do merge |
+| Webhook do Asaas: devolver erro para o Asaas reenviar quando o banco falha | PR #1 fechado em 21/12 (Tito): o PR #4 já cobre atualizar pela assinatura certa e guardar o id da cobrança | sugestão (ChatGPT 11/12); Tito 21/12 mandou fechar o #1 e refazer | entra junto com a revisão do PR #4, para não gerar conflito no mesmo arquivo; publicar a função no Supabase depois do merge |
 
 ### Planejado (sugestão — Tito confirmar antes de construir)
 | Item | Origem | Motivo |
 | --- | --- | --- |
-| CRM de clientes, conciliação completa das cobranças e dashboard novo do Master | sugestão (ChatGPT, PR #1 de 11/12) | listado como pendente no PR #1; sem decisão do Tito |
+| CRM de clientes, conciliação completa das cobranças e dashboard novo do Master | sugestão (ChatGPT, PR #1 de 11/12, fechado) | listado como pendente no PR #1; sem decisão do Tito |
 | Ligar a proteção contra senha vazada no Supabase | sugestão (Claude 14/12) | passo manual no painel do Supabase (Authentication) |
 
 ### Bloqueado (espera o Tito)
