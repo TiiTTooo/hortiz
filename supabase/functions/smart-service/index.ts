@@ -31,11 +31,17 @@ function jsonResponse(body: unknown, status = 200) {
   });
 }
 
+const estadosSemCobranca = ['isenta', 'cortesia'];
+const referenciaLoja = (id: number) => `hortiz-loja-${id}`;
+const descLegada = (nome: string, descricao: string) =>
+  ['Mensal', 'Anual'].some(p => descricao === `Hortiz — ${nome} — Plano ${p}`);
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }
 
+  let liberar: (() => Promise<unknown>) | undefined;
   try {
     const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
     const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -51,11 +57,15 @@ Deno.serve(async (req: Request) => {
     const userId = userData.user.id;
 
     // 2) Lê os parâmetros enviados pelo app
-    const { loja_id, plano, action } = await req.json();
-    if (!loja_id) {
+    const { loja_id: rawLojaId, plano, action = 'assinar', payment_id, vinculada_loja_id } = await req.json();
+    const loja_id = Number(rawLojaId);
+    if (!Number.isSafeInteger(loja_id) || loja_id <= 0) {
       return jsonResponse({ error: 'Parâmetro loja_id é obrigatório' }, 400);
     }
-    if (action !== 'cancelar' && !plano) {
+    if (!['assinar','cancelar','isentar','diagnosticar','verificar'].includes(action)) {
+      return jsonResponse({ error: 'Ação inválida' }, 400);
+    }
+    if (action === 'assinar' && !['mensal','anual'].includes(plano)) {
       return jsonResponse({ error: 'Parâmetro plano é obrigatório' }, 400);
     }
 
@@ -64,6 +74,9 @@ Deno.serve(async (req: Request) => {
     //    - Assinar / gerar cobrança: dono OU gerente (admin master também). Gerente paga,
     //      mas não cancela — essa distinção é decidida aqui, não só escondendo botão no app.
     const { data: perfil } = await supabase.from('perfis').select('is_admin').eq('id', userId).single();
+    if (['isentar','diagnosticar'].includes(action) && !perfil?.is_admin) {
+      return jsonResponse({ error: 'Apenas o Master pode gerenciar isenções e diagnosticar cobranças.' }, 403);
+    }
     let autorizado = !!perfil?.is_admin;
     if (!autorizado) {
       const rolesPermitidos = action === 'cancelar' ? ['owner'] : ['owner', 'manager'];
@@ -96,70 +109,114 @@ Deno.serve(async (req: Request) => {
     const baseUrl = (asaasModo === 'production' || asaasModo === 'producao') ? 'https://api.asaas.com/v3' : 'https://api-sandbox.asaas.com/v3';
     const asaasHeaders = { 'Content-Type': 'application/json', 'access_token': asaasKey };
 
-    // 4.1) AÇÃO: CANCELAR ASSINATURA
-    if (action === 'cancelar') {
-      const { data: subAtual } = await supabase.from('assinaturas').select('*').eq('loja_id', loja_id).single();
-      if (!subAtual?.asaas_sub_id) {
-        // Não existe assinatura recorrente no Asaas ainda — só marca como cancelada no banco
-        await supabase.from('assinaturas').update({ status: 'cancelada', updated_at: new Date().toISOString() }).eq('loja_id', loja_id);
-        return jsonResponse({ cancelado: true });
+    // Uma única operação de cobrança por loja de cada vez. O UPDATE condicional
+    // é atômico (em vez de SELECT seguido de UPDATE, que aceitava cliques concorrentes).
+    const { data: loja, error: lojaErro } = await supabase.from('lojas').select('*').eq('id', loja_id).single();
+    if (lojaErro || !loja) return jsonResponse({ error: 'Loja não encontrada' }, 404);
+    const { data: antes, error: antesErro } = await supabase.from('assinaturas').select('*').eq('loja_id', loja_id).single();
+    if (antesErro || !antes) return jsonResponse({ error: 'Salve primeiro a configuração da assinatura.' }, 409);
+    const request = async (path: string, init: RequestInit = {}) => {
+      const r = await fetch(baseUrl + path, { ...init, headers: asaasHeaders, signal: AbortSignal.timeout(15000) });
+      const d = await r.json().catch(() => null);
+      return { r, d };
+    };
+    const listar = async (path: string) => {
+      const items: any[] = [];
+      for (let offset = 0; offset < 2000; offset += 100) {
+        const {r,d} = await request(path + (path.includes('?') ? '&' : '?') + 'limit=100&offset=' + offset);
+        if (!r.ok || !Array.isArray(d?.data)) throw new Error('Não foi possível consultar o Asaas com segurança. Nenhuma nova assinatura foi criada.');
+        items.push(...d.data);
+        if (!d.hasMore) return items;
       }
-      const delResp = await fetch(`${baseUrl}/subscriptions/${subAtual.asaas_sub_id}`, {
-        method: 'DELETE',
-        headers: asaasHeaders,
-      });
-      if (!delResp.ok && delResp.status !== 404) {
-        const delData = await delResp.json().catch(() => ({}));
-        const msg = delData?.errors?.[0]?.description || delResp.statusText;
-        return jsonResponse({ error: 'Erro ao cancelar no Asaas: ' + msg }, 400);
-      }
-      await supabase
-        .from('assinaturas')
-        .update({ status: 'cancelada', updated_at: new Date().toISOString() })
-        .eq('loja_id', loja_id);
-      return jsonResponse({ cancelado: true });
-    }
-
-    // 5) Busca a assinatura e os dados da loja no nosso banco
-    const { data: sub } = await supabase.from('assinaturas').select('*').eq('loja_id', loja_id).single();
-    const { data: loja } = await supabase.from('lojas').select('*').eq('id', loja_id).single();
-    if (!loja) {
-      return jsonResponse({ error: 'Loja não encontrada' }, 404);
-    }
-
-    // 5.05) Limite de velocidade: barra chamadas repetidas em menos de 8 segundos.
-    //       Antes checava só a loja atual — um dono com várias lojas contornava
-    //       o cooldown trocando de loja em sequência. Agora olha a tentativa mais
-    //       recente entre TODAS as lojas que esse usuário é owner, não só a
-    //       loja_id chamada agora. Usa um campo dedicado (não o updated_at, que
-    //       o Master também atualiza no auto-salvamento de valor — usar o mesmo
-    //       campo bloquearia toda chamada vinda de lá).
-    const { data: lojasDoUsuario } = await supabase
-      .from('loja_membros')
-      .select('loja_id')
-      .eq('user_id', userId)
-      .eq('role', 'owner');
-    const idsLojasDoUsuario = (lojasDoUsuario || []).map((l: any) => l.loja_id);
-    if (idsLojasDoUsuario.length) {
-      const { data: tentativasRecentes } = await supabase
-        .from('assinaturas')
-        .select('ultima_tentativa_cobranca')
-        .in('loja_id', idsLojasDoUsuario)
-        .not('ultima_tentativa_cobranca', 'is', null)
-        .order('ultima_tentativa_cobranca', { ascending: false })
-        .limit(1);
-      const ultimaTentativa = tentativasRecentes?.[0]?.ultima_tentativa_cobranca;
-      if (ultimaTentativa) {
-        const segundosDesdeUltima = (Date.now() - new Date(ultimaTentativa).getTime()) / 1000;
-        if (segundosDesdeUltima < 8) {
-          return jsonResponse(
-            { error: 'Aguarda alguns segundos antes de tentar gerar a cobrança de novo.' },
-            429,
-          );
+      throw new Error('A consulta ao Asaas excedeu o limite de segurança; revise manualmente.');
+    };
+    const localizar = async (sub: any) => {
+      const encontradas = new Map<string, any>();
+      if (sub.asaas_sub_id) {
+        const {r,d} = await request('/subscriptions/' + encodeURIComponent(sub.asaas_sub_id));
+        if (r.ok && d && !d.deleted) {
+          if (sub.asaas_customer_id && d.customer !== sub.asaas_customer_id) throw new Error('O cliente da assinatura não corresponde à loja; revise no Asaas.');
+          encontradas.set(d.id,d);
+        } else if (r.status !== 404 && !(r.ok && d?.deleted)) {
+          throw new Error('Não foi possível validar a assinatura existente no Asaas; tente novamente.');
         }
       }
+      const porReferencia = await listar('/subscriptions?externalReference='+encodeURIComponent(referenciaLoja(loja_id)));
+      for (const item of porReferencia) {
+        if (!item.deleted && item.externalReference === referenciaLoja(loja_id)) encontradas.set(item.id,item);
+      }
+      if (sub.asaas_customer_id) {
+        const lista = await listar('/subscriptions?customer=' + encodeURIComponent(sub.asaas_customer_id));
+        for (const item of lista) {
+          if (!item.deleted && item.customer === sub.asaas_customer_id &&
+              (item.externalReference === referenciaLoja(loja_id) || (!item.externalReference && descLegada(loja.nome,item.description)))) {
+            encontradas.set(item.id,item);
+          }
+        }
+      }
+      const assinaturas = [...encontradas.values()];
+      if (assinaturas.length) {
+        const {data: outras,error} = await supabase.from('assinaturas').select('loja_id,asaas_sub_id')
+          .in('asaas_sub_id',assinaturas.map(a => a.id)).neq('loja_id',loja_id);
+        if (error || outras?.length) throw new Error('Há assinatura Asaas compartilhada com outra loja; nenhuma alteração automática foi feita.');
+      }
+      return assinaturas;
+    };
+    if (action === 'diagnosticar') {
+      const encontradas = await localizar(antes);
+      const resultado = [];
+      for (const a of encontradas) {
+        const pagamentos = await listar('/payments?subscription=' + encodeURIComponent(a.id));
+        resultado.push({ id:a.id,status:a.status,valor:a.value,proxima:a.nextDueDate,
+          pagamentos:pagamentos.map(p=>({id:p.id,status:p.status,valor:p.value,vencimento:p.dueDate})) });
+      }
+      return jsonResponse({ assinaturas:resultado, duplicadas:encontradas.length > 1, loja_id });
     }
-    await supabase.from('assinaturas').update({ ultima_tentativa_cobranca: new Date().toISOString() }).eq('loja_id', loja_id);
+    if (action === 'verificar') {
+      if (estadosSemCobranca.includes(antes.status)) return jsonResponse({pago:false,status:antes.status});
+      if (!payment_id || !antes.asaas_sub_id) return jsonResponse({error:'Identificação da cobrança indisponível; reabra o pagamento.'},400);
+      const {r,d} = await request('/payments/' + encodeURIComponent(payment_id));
+      if (!r.ok || d?.subscription !== antes.asaas_sub_id) return jsonResponse({error:'Cobrança não corresponde à loja.'},404);
+      return jsonResponse({pago:['RECEIVED','CONFIRMED','RECEIVED_IN_CASH'].includes(d.status) && antes.status==='ativa',status:antes.status});
+    }
+    if (action === 'assinar' && (loja.ativa === false || estadosSemCobranca.includes(antes.status))) {
+      return jsonResponse({ error: 'Esta loja está isenta, vinculada ou desativada. Não será gerada cobrança.' }, 409);
+    }
+    if (action === 'cancelar' && estadosSemCobranca.includes(antes.status)) {
+      return jsonResponse({error:'Uma loja isenta ou vinculada só pode ter a condição alterada pelo Master.'},403);
+    }
+    const lock = new Date().toISOString();
+    const prazo = new Date(Date.now()-180000).toISOString();
+    const {data: sub,error: lockErro} = await supabase.from('assinaturas')
+      .update({ultima_tentativa_cobranca:lock}).eq('id',antes.id)
+      .or('ultima_tentativa_cobranca.is.null,ultima_tentativa_cobranca.lt.'+prazo).select('*').maybeSingle();
+    if (lockErro || !sub) return jsonResponse({error:'Já existe uma operação de cobrança em andamento. Aguarde e tente novamente.'},409);
+    liberar = async () => supabase.from('assinaturas').update({ultima_tentativa_cobranca:null}).eq('id',sub.id).eq('ultima_tentativa_cobranca',lock);
+    if (action === 'assinar' && estadosSemCobranca.includes(sub.status)) return jsonResponse({error:'Loja sem cobrança.'},409);
+
+    if (action === 'isentar' || action === 'cancelar') {
+      const vinculo = vinculada_loja_id == null ? null : Number(vinculada_loja_id);
+      if (action === 'isentar' && vinculo !== null) {
+        if (!Number.isSafeInteger(vinculo) || vinculo === loja_id) return jsonResponse({error:'Vínculo inválido.'},400);
+        const {data: pagadora} = await supabase.from('assinaturas').select('id,status').eq('loja_id',vinculo).maybeSingle();
+        if (!pagadora || estadosSemCobranca.includes(pagadora.status)) return jsonResponse({error:'Selecione uma loja pagadora, não outra loja isenta.'},400);
+      }
+      const encontradas = await localizar(sub);
+      // Não mexe em cobranças avulsas, recebidas ou clientes inteiros. A exclusão
+      // de cada recorrência identificada remove apenas pendentes/vencidas dela.
+      for (const a of encontradas) {
+        const {r} = await request('/subscriptions/'+encodeURIComponent(a.id),{method:'DELETE'});
+        if (!r.ok && r.status !== 404) return jsonResponse({error:'Asaas não confirmou o encerramento de todas as recorrências. Repita a operação para conciliar.'},502);
+      }
+      const status = action === 'cancelar' ? 'cancelada' : vinculo ? 'isenta' : 'cortesia';
+      const {data: salva,error} = await supabase.from('assinaturas').update({
+        status, vinculada_loja_id:action==='isentar'?vinculo:null,
+        ...(action==='isentar'?{proxima_cobranca:null}:{}),
+        asaas_sub_id:null,updated_at:new Date().toISOString()
+      }).eq('id',sub.id).select('*').single();
+      if (error || !salva) return jsonResponse({error:'Recorrência encerrada no Asaas, mas configuração local não confirmada. Repita para concluir.'},500);
+      return jsonResponse({cancelado:true,assinatura:salva,recorrencias_encerradas:encontradas.length});
+    }
 
     // 5.1) Descobre quem é o dono da loja (usado tanto pro modo "dono" quanto como
     //      nome/email padrão do cliente no modo "loja")
@@ -206,7 +263,8 @@ Deno.serve(async (req: Request) => {
       emailCliente = donoPerfil?.email;
     }
 
-    const valorMensal = parseFloat(sub?.valor_mensal || 250);
+    const valorMensal = Number(sub.valor_mensal);
+    if (!Number.isFinite(valorMensal) || valorMensal <= 0) return jsonResponse({error:'Valor inválido para cobrança. Ajuste no Master.'},400);
     const valor = plano === 'anual' ? valorMensal * 12 : valorMensal;
     const cycle = plano === 'anual' ? 'YEARLY' : 'MONTHLY';
 
@@ -236,7 +294,8 @@ Deno.serve(async (req: Request) => {
           .limit(1);
         if (assinaturasIrmas && assinaturasIrmas.length) {
           customerId = (assinaturasIrmas[0] as any).asaas_customer_id;
-          await supabase.from('assinaturas').update({ asaas_customer_id: customerId }).eq('loja_id', loja_id);
+          const {error:erroCliente}=await supabase.from('assinaturas').update({ asaas_customer_id: customerId }).eq('loja_id', loja_id);
+          if(erroCliente)return jsonResponse({error:'Não foi possível salvar o cliente Asaas.'},500);
         }
       }
     }
@@ -248,8 +307,10 @@ Deno.serve(async (req: Request) => {
     if (customerId) {
       const checkCustResp = await fetch(`${baseUrl}/customers/${customerId}`, { headers: asaasHeaders });
       const checkCustData = await checkCustResp.json().catch(() => null);
-      if (!checkCustResp.ok || checkCustData?.deleted) {
+      if (checkCustResp.status === 404 || (checkCustResp.ok && checkCustData?.deleted)) {
         customerId = null;
+      } else if (!checkCustResp.ok || !checkCustData) {
+        return jsonResponse({error:'Não foi possível confirmar o cliente no Asaas. Tente novamente.'},502);
       }
     }
 
@@ -272,7 +333,8 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ error: 'Erro ao criar cliente no Asaas: ' + msg }, 400);
       }
       customerId = custData.id;
-      await supabase.from('assinaturas').update({ asaas_customer_id: customerId }).eq('loja_id', loja_id);
+      const {error:erroCliente}=await supabase.from('assinaturas').update({ asaas_customer_id: customerId }).eq('loja_id', loja_id);
+      if(erroCliente)return jsonResponse({error:'Não foi possível salvar o cliente Asaas.'},500);
     } else {
       // Cliente já existe no Asaas — garante que o CPF/CNPJ está sincronizado
       // (cobre o caso de ele ter sido criado antes desse campo estar preenchido,
@@ -288,77 +350,35 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    // 7) Se já existe uma assinatura no Asaas, confere se ela ainda existe de verdade,
-    //    sincroniza o valor/ciclo atual (inclusive na cobrança pendente já gerada) e
-    //    tenta reaproveitar essa cobrança pendente.
-    let pagamento: any = null;
-    let subIdValido = sub?.asaas_sub_id || null;
-    if (subIdValido) {
-      const putResp = await fetch(`${baseUrl}/subscriptions/${subIdValido}`, {
-        method: 'PUT',
-        headers: asaasHeaders,
-        body: JSON.stringify({ value: valor, cycle, updatePendingPayments: true }),
-      });
-      const putData = await putResp.json().catch(() => null);
-      if (!putResp.ok || putData?.deleted) {
-        // Assinatura não existe mais no Asaas (removida manualmente, ou resquício de outro
-        // ambiente) — esquece essa referência e deixa o código criar uma assinatura nova.
-        subIdValido = null;
-      } else {
-        const pendResp = await fetch(
-          `${baseUrl}/payments?subscription=${subIdValido}&status=PENDING&limit=1`,
-          { headers: asaasHeaders },
-        );
-        const pendData = await pendResp.json();
-        if (pendResp.ok && pendData?.data?.length) {
-          pagamento = pendData.data[0];
-        }
-      }
-    }
-
-    // 8) Se não achou cobrança pendente (ou a assinatura antiga não existia mais), cria uma assinatura nova no Asaas
-    if (!pagamento) {
+    // Reaproveita a recorrência existente, mesmo quando não há boleto pendente.
+    // Recupera também recorrências órfãs identificáveis antes de qualquer POST.
+    const encontradas = await localizar({...sub,asaas_customer_id:customerId});
+    if (encontradas.length > 1) return jsonResponse({error:'Há múltiplas recorrências desta loja no Asaas. O Master deve revisar antes de gerar outra.'},409);
+    let atual = encontradas[0];
+    if(atual && atual.customer!==customerId) return jsonResponse({error:'Recorrência registrada para outro cliente Asaas; o Master deve conciliar.'},409);
+    if (atual && atual.status !== 'ACTIVE') return jsonResponse({error:'A recorrência existente não está ativa. Peça ao Master para conciliá-la antes de gerar outra.'},409);
+    if (!atual) {
       const amanha = new Date();
-      amanha.setDate(amanha.getDate() + 1);
-      const nextDueDate = amanha.toISOString().split('T')[0];
-
-      const subBody = {
-        customer: customerId,
-        billingType: 'UNDEFINED', // deixa o cliente escolher PIX, boleto ou cartão
-        value: valor,
-        nextDueDate,
-        cycle,
-        description: `Hortiz — ${loja.nome} — Plano ${plano === 'anual' ? 'Anual' : 'Mensal'}`,
-      };
-      const subResp = await fetch(`${baseUrl}/subscriptions`, {
-        method: 'POST',
-        headers: asaasHeaders,
-        body: JSON.stringify(subBody),
-      });
-      const subData = await subResp.json();
-      if (!subResp.ok) {
-        const msg = subData?.errors?.[0]?.description || subResp.statusText;
-        return jsonResponse({ error: 'Erro ao criar assinatura no Asaas: ' + msg }, 400);
-      }
-
-      await supabase
-        .from('assinaturas')
-        .update({ asaas_sub_id: subData.id, plano, valor_mensal: valorMensal })
-        .eq('loja_id', loja_id);
-
-      const payResp = await fetch(`${baseUrl}/payments?subscription=${subData.id}&limit=1`, {
-        headers: asaasHeaders,
-      });
-      const payData = await payResp.json();
-      pagamento = payData?.data?.[0] || null;
+      amanha.setDate(amanha.getDate()+1);
+      const {r,d} = await request('/subscriptions',{method:'POST',body:JSON.stringify({
+        customer:customerId,billingType:'UNDEFINED',value:valor,nextDueDate:amanha.toISOString().split('T')[0],
+        cycle,description:`Hortiz — ${loja.nome} — Plano ${plano==='anual'?'Anual':'Mensal'}`,
+        externalReference:referenciaLoja(loja_id)
+      })});
+      if (!r.ok || !d?.id) return jsonResponse({error:'Erro ao criar assinatura no Asaas: '+(d?.errors?.[0]?.description || r.statusText)},400);
+      atual=d;
+    } else if (Number(atual.value)!==valor || atual.cycle!==cycle || atual.externalReference!==referenciaLoja(loja_id)) {
+      const {r,d} = await request('/subscriptions/'+encodeURIComponent(atual.id),{method:'PUT',body:JSON.stringify({
+        value:valor,cycle,updatePendingPayments:true,externalReference:referenciaLoja(loja_id)
+      })});
+      if (!r.ok || !d || d.deleted) return jsonResponse({error:'Não foi possível atualizar a recorrência existente; nenhuma nova foi criada.'},502);
     }
-
-    if (!pagamento) {
-      return jsonResponse(
-        { error: 'Assinatura criada, mas não consegui obter os dados de pagamento. Tente novamente em instantes.' },
-        500,
-      );
-    }
+    const {error: salvarId} = await supabase.from('assinaturas').update({asaas_sub_id:atual.id,plano,valor_mensal:valorMensal}).eq('id',sub.id);
+    if (salvarId) return jsonResponse({error:'Não foi possível salvar a referência da recorrência. Tente conciliar antes de gerar novamente.'},500);
+    const pagamentos = await listar('/payments?subscription='+encodeURIComponent(atual.id));
+    const pagamento = pagamentos.filter(p=>!p.deleted && ['PENDING','OVERDUE'].includes(p.status))
+      .sort((a,b)=>String(a.dueDate).localeCompare(String(b.dueDate)))[0];
+    if (!pagamento) return jsonResponse({error:'A recorrência já existe; não há cobrança em aberto disponível. Aguarde o Asaas gerar a próxima. Nenhuma assinatura duplicada foi criada.'},409);
 
     // 9) Busca os dados pra mostrar Pix e boleto embutidos no próprio Hortiz (cartão continua
     //    indo pro link da fatura do Asaas — ver explicação sobre PCI-DSS).
@@ -404,7 +424,8 @@ Deno.serve(async (req: Request) => {
 
     return jsonResponse({
       link: pagamento.invoiceUrl,
-      valor,
+      payment_id: pagamento.id,
+      valor: pagamento.value ?? valor,
       pix,
       boleto,
       // Campo de diagnóstico só aparece pro admin master — não é dado sensível,
@@ -413,5 +434,7 @@ Deno.serve(async (req: Request) => {
     });
   } catch (e) {
     return jsonResponse({ error: e?.message || 'Erro inesperado' }, 500);
+  } finally {
+    if (liberar) await liberar().catch(() => {});
   }
 });
