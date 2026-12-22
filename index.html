@@ -1064,6 +1064,8 @@ button{font-family:inherit;font-size:14px;font-weight:600;cursor:pointer;border-
             <option value="">Todos os status</option>
             <option value="trial">Em trial</option>
             <option value="ativa">Ativas</option>
+            <option value="cortesia">Isentas (cortesia)</option>
+            <option value="isenta">Vinculadas</option>
             <option value="vencida">Vencidas</option>
             <option value="cancelada">Canceladas</option>
           </select>
@@ -2682,7 +2684,7 @@ async function renderResumoRedeSupervisor(){
 
 /* ── PREÇO DINÂMICO NA ABA ASSINATURA ── */
 function atualizarLabelsPreco(){
-  const valMensal=subscription.valorMensal||250;
+  const valMensal=subscription.cortesia?0:(subscription.valorMensal||250);
   const valAnual=valMensal*12;
   const lblM=el('valMensalLabel');if(lblM)lblM.textContent=valMensal.toLocaleString('pt-BR');
   const lblA=el('valAnualLabel');if(lblA)lblA.textContent=valAnual.toLocaleString('pt-BR');
@@ -2751,18 +2753,20 @@ function dispensarSubWall(){
 }
 async function checkSubscription(){
   try{
-    const {data:subRows}=await db.rpc('status_assinatura_efetiva',{p_loja_id:currentLojaId});
+    const {data:subRows,error:subErro}=await db.rpc('status_assinatura_efetiva',{p_loja_id:currentLojaId});
+    if(subErro||!subRows?.[0])throw new Error('Status da assinatura indisponível');
     const sub=subRows&&subRows[0];
     if(sub){
       const hoje=new Date().toISOString().split('T')[0];
       const trialFim=sub.trial_fim;
       const status=sub.status;
+      subscription.cortesia=status==='cortesia';
       if(status==='trial'){
         const diasLeft=Math.ceil((dataLocalDeStr(trialFim)-new Date())/86400000);
         subscription.trialDaysLeft=Math.max(0,diasLeft);
         subscription.status=diasLeft<=0?'expired':'trial';
         subscription.expiresAt=dataLocalDeStr(trialFim);
-      } else if(status==='ativa'||status==='isenta'){
+      } else if(status==='ativa'||status==='isenta'||status==='cortesia'){
         subscription.status='active';
         // new Date('2099-01-01') (string ISO) é interpretado como meia-noite UTC — no
         // fuso do Brasil (UTC-3) isso exibe "31/12/2098" em vez de "01/01/2099" ao
@@ -2786,7 +2790,7 @@ async function checkSubscription(){
       } else {
         subscription.status='expired';
       }
-      subscription.valorMensal=parseFloat(sub.valor_mensal)||250;
+      subscription.valorMensal=subscription.cortesia?0:(parseFloat(sub.valor_mensal)||250);
       subscription.plano=sub.plano||'mensal';
     }
   }catch(e){
@@ -2798,6 +2802,7 @@ async function checkSubscription(){
     // em vez de travar. Loga o erro pra dar pra investigar, e trata como vencida sem
     // carência — erra pro lado de bloquear (e pedir pra recarregar) em vez de liberar
     // acesso sem conseguir confirmar se a assinatura está em dia.
+    subscription.cortesia=false;
     console.error('checkSubscription: falha ao consultar status_assinatura_efetiva — tratando como bloqueado até confirmar de novo.',e);
     subscription.status='expired';
   }
@@ -6065,19 +6070,20 @@ function renderAssinatura(){
   const isTrial=subscription.status==='trial';
   const isGrace=subscription.status==='grace';
   const icon=isActive?'✅':isTrial?'⏳':isGrace?'⚠️':'🔴';
-  const title=isActive?'Assinatura Ativa':isTrial?'Período de Teste':isGrace?'Assinatura Vencida (acesso ainda liberado)':'Assinatura Vencida';
+  const title=subscription.cortesia?'Isenta — cortesia':isActive?'Assinatura Ativa':isTrial?'Período de Teste':isGrace?'Assinatura Vencida (acesso ainda liberado)':'Assinatura Vencida';
   const exp=subscription.expiresAt.toLocaleDateString('pt-BR');
-  const desc=isTrial?`${subscription.trialDaysLeft} dia(s) de teste restante(s)`:isActive?`Vence em ${exp}`:isGrace?`Venceu em ${exp} — acesso bloqueia em ${subscription.graceDiasRestantes} dia(s) se não regularizar`:`Vencida em ${exp}`;
+  const desc=subscription.cortesia?'Acesso liberado, sem mensalidade e sem boleto.':isTrial?`${subscription.trialDaysLeft} dia(s) de teste restante(s)`:isActive?`Vence em ${exp}`:isGrace?`Venceu em ${exp} — acesso bloqueia em ${subscription.graceDiasRestantes} dia(s) se não regularizar`:`Vencida em ${exp}`;
   const subIcon=el('subIconBig');const subTitle=el('subStatusTitle');const subDesc=el('subStatusDesc');
   if(subIcon){subIcon.textContent=icon;subTitle.textContent=title;subDesc.textContent=desc;}
   const titulo=el('payCardTitulo');const assinarDiv=el('payCardAssinar');const cancelarDiv=el('payCardCancelar');
   if(titulo&&assinarDiv&&cancelarDiv){
     if(isActive){
-      titulo.textContent='Sua assinatura';
+      titulo.textContent=subscription.cortesia?'Sem cobrança':'Sua assinatura';
       assinarDiv.style.display='none';
       // Cancelar é exclusivo do dono — gerente vê o status e pode gerar/pagar cobrança,
       // mas não tem esse botão (mesma regra aplicada no back-end, na Edge Function smart-service).
-      cancelarDiv.style.display=(currentUser&&currentUser.role==='owner')?'block':'none';
+      cancelarDiv.style.display=(!subscription.cortesia&&currentUser&&currentUser.role==='owner')?'block':'none';
+      if(subscription.cortesia){el('payLinkArea').style.display='none';el('payLoading').style.display='none';}
     } else {
       titulo.textContent='Assinar agora';
       assinarDiv.style.display='flex';
@@ -6251,8 +6257,8 @@ function renderMasterLista(lojaSalvaId=null){
     // edição continua mostrando o status bruto (é o que de fato está salvo).
     const vencidaDeVerdade=status==='ativa'&&sub&&sub.proxima_cobranca&&sub.proxima_cobranca<todayStr();
     const statusExibido=vencidaDeVerdade||(status==='trial'&&sub.trial_fim&&sub.trial_fim<todayStr())?'vencida':status;
-    const statusLabel={trial:'⏳ Trial',ativa:'✅ Ativa',isenta:'🔗 Vinculada (sem cobrança)',vencida:'🔴 Vencida',cancelada:'⚫ Cancelada',sem_assinatura:'⚪ Sem assinatura'};
-    const statusCor={trial:'var(--amber)',ativa:'var(--accent)',isenta:'var(--blue)',vencida:'var(--red)',cancelada:'var(--text3)',sem_assinatura:'var(--text3)'};
+    const statusLabel={trial:'⏳ Trial',ativa:'✅ Ativa',isenta:'🔗 Vinculada (sem cobrança)',cortesia:'Isenta — cortesia',vencida:'🔴 Vencida',cancelada:'⚫ Cancelada',sem_assinatura:'⚪ Sem assinatura'};
+    const statusCor={trial:'var(--amber)',ativa:'var(--accent)',isenta:'var(--blue)',cortesia:'var(--blue)',vencida:'var(--red)',cancelada:'var(--text3)',sem_assinatura:'var(--text3)'};
     const valor=sub?Number(sub.valor_mensal??250):250;
     const plano=sub?sub.plano:'mensal';
     const trialFim=sub?sub.trial_fim:'—';
@@ -6270,7 +6276,7 @@ function renderMasterLista(lojaSalvaId=null){
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:.5rem;margin-bottom:.75rem;">
         <div>
           <label style="font-size:10px;color:var(--text3);text-transform:uppercase;display:block;margin-bottom:2px;">Valor/mês</label>
-          <input type="number" value="${valor}" id="masterVal_${l.id}" style="width:100%;font-size:13px;padding:4px 8px;" min="0" step="1"/>
+          <input type="number" value="${valor}" id="masterVal_${l.id}" ${['cortesia','isenta'].includes(status)?'disabled':''} style="width:100%;font-size:13px;padding:4px 8px;" min="0" step="1"/>
         </div>
         <div>
           <label style="font-size:10px;color:var(--text3);text-transform:uppercase;display:block;margin-bottom:2px;">Plano</label>
@@ -6284,7 +6290,7 @@ function renderMasterLista(lojaSalvaId=null){
         </div>
         <div>
           <label style="font-size:10px;color:var(--text3);text-transform:uppercase;display:block;margin-bottom:2px;">Vencimento mensal.</label>
-          <input type="date" value="${sub&&sub.proxima_cobranca?sub.proxima_cobranca:''}" id="masterVenc_${l.id}" style="width:100%;font-size:13px;padding:4px 8px;${vencidaDeVerdade?'border-color:var(--red);color:var(--red);font-weight:700;':''}"/>
+          <input type="date" value="${sub&&sub.proxima_cobranca?sub.proxima_cobranca:''}" id="masterVenc_${l.id}" ${['cortesia','isenta'].includes(status)?'disabled':''} style="width:100%;font-size:13px;padding:4px 8px;${vencidaDeVerdade?'border-color:var(--red);color:var(--red);font-weight:700;':''}"/>
         </div>
         <div>
           <label style="font-size:10px;color:var(--text3);text-transform:uppercase;display:block;margin-bottom:2px;">Status</label>
@@ -6292,6 +6298,7 @@ function renderMasterLista(lojaSalvaId=null){
             <option value="trial"${status==='trial'?' selected':''}>Trial</option>
             <option value="ativa"${status==='ativa'?' selected':''}>Ativa</option>
             <option value="isenta"${status==='isenta'?' selected':''}>Vinculada (sem cobrança)</option>
+            <option value="cortesia"${status==='cortesia'?' selected':''}>Isenta — cortesia (sem boleto)</option>
             <option value="vencida"${status==='vencida'?' selected':''}>Vencida</option>
             <option value="cancelada"${status==='cancelada'?' selected':''}>Cancelada</option>
           </select>
@@ -6306,10 +6313,12 @@ function renderMasterLista(lojaSalvaId=null){
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
         <button class="btn-primary" onclick="salvarConfigLoja(${l.id})" style="flex:2;font-size:13px;"><i class="ti ti-device-floppy"></i> Salvar</button>
-        ${status!=='isenta'?`<button class="btn-ghost" onclick="gerarCobrancaLoja(${l.id})" style="flex:1;font-size:13px;"><i class="ti ti-receipt"></i> Gerar cobrança</button>`:''}
+        ${!['isenta','cortesia'].includes(status)?`<button class="btn-ghost" onclick="gerarCobrancaLoja(${l.id})" style="flex:1;font-size:13px;"><i class="ti ti-receipt"></i> Gerar cobrança</button>`:''}
         ${l.ativa===false?`<button class="btn-ghost" onclick="reativarLoja(${l.id})" style="flex:1;font-size:13px;color:var(--accent);"><i class="ti ti-rotate"></i> Reativar</button>
         <button class="btn-danger-soft" onclick="excluirLojaDefinitivamenteMaster(${l.id},'${esc(escJs(l.nome||''))}')" style="flex:1;font-size:13px;"><i class="ti ti-trash-x"></i> Excluir de vez</button>`:`<button class="btn-ghost" onclick="desativarLojaMaster(${l.id},'${esc(escJs(l.nome||''))}')" style="flex:1;font-size:13px;color:var(--red);"><i class="ti ti-ban"></i> Desativar</button>`}
       </div>
+      ${sub&&sub.asaas_customer_id?`<button class="btn-ghost btn-sm" style="margin-top:.5rem;" onclick="diagnosticarAsaasLoja(${l.id})"><i class="ti ti-search"></i> Ver cobranças no Asaas</button>`:''}
+      ${status==='cortesia'&&sub?.asaas_sub_id?'<p style="color:var(--amber);font-size:12px;margin-top:.5rem;">A recorrência anterior ainda precisa ser conciliada no Asaas. Pressione Salvar para encerrar.</p>':''}
       ${sub&&sub.asaas_sub_id?'<p style="font-size:11px;color:var(--text3);margin-top:.375rem;">Asaas ID: '+sub.asaas_sub_id+'</p>':''}
     </div>`;
   }).join('');
@@ -6381,6 +6390,9 @@ function atualizarVinculoMasterWrap(lojaId){
   const statusEl=document.getElementById('masterStatus_'+lojaId);
   const wrap=document.getElementById('masterVinculoWrap_'+lojaId);
   if(statusEl&&wrap)wrap.style.display=statusEl.value==='isenta'?'':'none';
+  const valor=el('masterVal_'+lojaId),venc=el('masterVenc_'+lojaId);
+  if(valor)valor.disabled=['cortesia','isenta'].includes(statusEl?.value);
+  if(venc)venc.disabled=['cortesia','isenta'].includes(statusEl?.value);
 }
 const masterSalvando=new Set();
 async function salvarConfigLoja(lojaId){
@@ -6408,7 +6420,17 @@ async function salvarConfigLoja(lojaId){
   masterSalvando.add(lojaId);
   controles.forEach(n=>n.disabled=true);
   try{
-    const {data:salva,error}=await db.from('assinaturas').upsert({
+    let salva,error;
+    if(['cortesia','isenta'].includes(status)){
+      const atual=todasLojas.find(l=>String(l.id)===String(lojaId))?.assinaturas?.[0];
+      if((atual?.asaas_sub_id||atual?.asaas_customer_id)&&!confirm('Esta loja ficará sem cobrança própria. As recorrências identificadas no Asaas serão encerradas, inclusive boletos pendentes e vencidos; pagamentos já recebidos serão preservados. Continuar?'))return;
+      const resp=await db.functions.invoke('smart-service',{body:{loja_id:lojaId,action:'isentar',vinculada_loja_id:vinculadaLojaId}});
+      if(resp.error||!resp.data?.assinatura){showToast('Não foi possível confirmar a isenção: '+(resp.data?.error||await mensagemErroFuncao(resp.error)));return;}
+      salva=resp.data.assinatura;
+    }else{
+      const anterior=todasLojas.find(l=>String(l.id)===String(lojaId))?.assinaturas?.[0];
+      if(['cortesia','isenta'].includes(anterior?.status)&&anterior?.asaas_sub_id){showToast('Conclua a conciliação anterior no Asaas antes de reativar a cobrança.');return;}
+      const resp=await db.from('assinaturas').upsert({
       loja_id:lojaId,
       valor_mensal:valor,
       plano:plano,
@@ -6418,6 +6440,8 @@ async function salvarConfigLoja(lojaId){
       vinculada_loja_id:vinculadaLojaId,
       updated_at:new Date().toISOString()
     },{onConflict:'loja_id'}).select('*').single();
+      salva=resp.data;error=resp.error;
+    }
     if(error||!salva){showToast(error?traduzErro(error,'Erro: '):'Não foi possível confirmar o salvamento. Atualize os dados.');return;}
     const loja=todasLojas.find(l=>String(l.id)===String(lojaId));
     if(loja){
@@ -6427,7 +6451,8 @@ async function salvarConfigLoja(lojaId){
       masterDadosCarregados=false;
     }
     // Confirma apenas a configuração local da assinatura, sem registrar pagamento no Asaas.
-    showToast('✅ Configuração salva! R$ '+Number(salva.valor_mensal??0)+'/mês');
+    showToast(['isenta','cortesia'].includes(salva.status)?'✅ Loja sem cobrança própria; recorrências identificadas encerradas.':'✅ Configuração salva! R$ '+Number(salva.valor_mensal??0)+'/mês');
+    if(lojaId===currentLojaId)await checkSubscription();
   }catch(e){showToast(traduzErro(e,'Erro ao salvar: '));}
   finally{masterSalvando.delete(lojaId);controles.forEach(n=>n.disabled=false);}
 }
@@ -6446,6 +6471,7 @@ async function mensagemErroFuncao(error){
 async function gerarCobrancaLoja(lojaId){
   const loja=todasLojas.find(l=>l.id===lojaId);
   if(!loja){showToast('Loja não encontrada');return;}
+  if(['cortesia','isenta'].includes(el('masterStatus_'+lojaId)?.value)||['cortesia','isenta'].includes(loja.assinaturas?.[0]?.status)){showToast('Loja isenta ou vinculada. Nenhuma cobrança será gerada.');return;}
   // Salva primeiro o que estiver preenchido na tela agora (valor/plano),
   // pra nunca gerar uma cobrança com um valor desatualizado no banco.
   const valEl=document.getElementById('masterVal_'+lojaId);
@@ -6483,6 +6509,19 @@ async function gerarCobrancaLoja(lojaId){
   }catch(e){showToast(traduzErro(e,'Erro: '));}
 }
 
+async function diagnosticarAsaasLoja(lojaId){
+  if(!currentUser?.isAdmin)return;
+  showToast('Consultando recorrências e cobranças no Asaas…');
+  try{
+    const {data,error}=await db.functions.invoke('smart-service',{body:{loja_id:lojaId,action:'diagnosticar'}});
+    if(error||!data?.assinaturas){showToast('Erro na consulta: '+(data?.error||await mensagemErroFuncao(error)));return;}
+    const linhas=data.assinaturas.map(a=>a.id+' · '+a.status+' · R$ '+a.valor+'\n'+
+      a.pagamentos.map(p=>formatBR(p.vencimento)+' · '+p.status+' · R$ '+p.valor).join('\n'));
+    alert((data.duplicadas?'ATENÇÃO: múltiplas recorrências identificadas para a loja.\n\n':'')+
+      (linhas.length?linhas.join('\n\n'):'Nenhuma recorrência identificada para esta loja.'));
+  }catch(e){showToast(traduzErro(e,'Erro na consulta: '));}
+}
+
 async function salvarConfigAsaas(){
   const novaChave=el('asaasKeyInput').value.trim();
   asaasModo=el('asaasModoInput').value;
@@ -6508,8 +6547,8 @@ async function renderAssinaturasTodasLojas(){
     if(!lojasDoUsuario.length){cont.innerHTML='';return;}
     cont.innerHTML=lojasDoUsuario.map(l=>{
       const status=l.status;
-      const label={trial:'⏳ Trial',ativa:'✅ Ativa',isenta:'🔗 Vinculada',vencida:'🔴 Vencida',cancelada:'⚫ Cancelada',sem_assinatura:'⚪ Sem assinatura'}[status]||status;
-      const cor={trial:'var(--amber)',ativa:'var(--accent)',isenta:'var(--blue)',vencida:'var(--red)',cancelada:'var(--text3)',sem_assinatura:'var(--text3)'}[status]||'var(--text2)';
+      const label={trial:'⏳ Trial',ativa:'✅ Ativa',isenta:'🔗 Vinculada',cortesia:'Isenta — cortesia (R$ 0)',vencida:'🔴 Vencida',cancelada:'⚫ Cancelada',sem_assinatura:'⚪ Sem assinatura'}[status]||status;
+      const cor={trial:'var(--amber)',ativa:'var(--accent)',isenta:'var(--blue)',cortesia:'var(--blue)',vencida:'var(--red)',cancelada:'var(--text3)',sem_assinatura:'var(--text3)'}[status]||'var(--text2)';
       const valorMensal=parseFloat(l.valor_mensal||250);
       const precisaPagar=(status==='trial'||status==='vencida'||status==='sem_assinatura');
       const ativa=l.loja_id===currentLojaId;
@@ -6538,9 +6577,10 @@ async function renderAssinaturasTodasLojas(){
   }catch(e){cont.innerHTML='';}
 }
 
-let pagamentoModalLojaId=null;
+let pagamentoModalLojaId=null, pagamentoModalId=null;
 function abrirModalPagamento(data,lojaId){
   pagamentoModalLojaId=lojaId||currentLojaId||null;
+  pagamentoModalId=data.payment_id||null;
   if(data._debug&&(data._debug.pixDebug||data._debug.boletoDebug)){
     console.warn('[Hortiz] Diagnóstico Pix/Boleto:',data._debug);
   }
@@ -6577,7 +6617,7 @@ async function verificarPagamentoAgora(){
   const textoOriginal=btn?btn.innerHTML:'';
   if(btn){btn.disabled=true;btn.innerHTML='<i class="ti ti-loader-2"></i> Verificando com o Asaas…';}
   try{
-    const {data,error}=await db.functions.invoke('smart-service',{body:{loja_id:pagamentoModalLojaId,action:'verificar'}});
+    const {data,error}=await db.functions.invoke('smart-service',{body:{loja_id:pagamentoModalLojaId,action:'verificar',payment_id:pagamentoModalId}});
     if(error||!data||data.error){
       showToast('Erro ao verificar: '+(data&&data.error?data.error:await mensagemErroFuncao(error)));
       return;
@@ -6676,6 +6716,7 @@ async function cancelarAssinaturaAtiva(){
   }catch(e){showToast(traduzErro(e,'Erro ao cancelar: '));}
 }
 async function selecionarPlano(plano){
+  if(subscription.cortesia){showToast('Esta loja é isenta.');return;}
   el('btnPlanoMensal').className='btn-primary';
   el('payLoading').style.display='block';
   el('payLinkArea').style.display='none';
