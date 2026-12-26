@@ -2079,13 +2079,16 @@ async function verificarConviteRegistro(){
   const msgEl=el('regConviteMsg');const lojaField=el('regLojaField');
   if(!email){conviteDetectado=null;lojaField.style.display='';msgEl.style.display='none';return;}
   try{
-    const {data}=await db.from('convites_usuario').select('*, lojas(nome)').ilike('email',email).eq('usado',false).order('created_at',{ascending:false}).limit(1).maybeSingle();
+    let {data,error}=await db.rpc('buscar_convite',{p_email:email}).maybeSingle();
+    // PGRST202 = o banco ainda não tem a função: usa a consulta antiga.
+    if(error&&error.code==='PGRST202')({data,error}=await db.from('convites_usuario').select('id,loja_id,role').ilike('email',email).eq('usado',false).order('created_at',{ascending:false}).limit(1).maybeSingle());
+    if(error)throw error;
     if(data){
       conviteDetectado=data;
       lojaField.style.display='none';
       msgEl.style.display='block';
       const papelTxt=data.role==='pedidos'?'pessoa de pedidos':data.role==='comprador'?'comprador(a)':data.role==='supervisor'?'supervisor(a) de pedidos':'gerente';
-      msgEl.textContent='✅ Convite encontrado! Você vai entrar como '+papelTxt+' de "'+((data.lojas&&data.lojas.nome)||'loja')+'".';
+      msgEl.textContent='✅ Convite encontrado! Você vai entrar como '+papelTxt+'.';
     } else {
       conviteDetectado=null;lojaField.style.display='';msgEl.style.display='none';
     }
@@ -5104,8 +5107,11 @@ async function checarCnpjDuplicado(cnpj,lojaIdExcluir){
     let q=db.from('lojas').select('id,nome').eq('cnpj',cnpj);
     if(lojaIdExcluir)q=q.neq('id',lojaIdExcluir);
     const {data,error}=await q;
-    if(error||!data||!data.length)return true;
-    const nomes=data.map(l=>l.nome).join(', ');
+    if(error)return true;
+    // Só as lojas da própria pessoa aparecem com nome; das outras, o banco responde sim ou não.
+    const outra=!data.length&&(await db.rpc('documento_em_outra_loja',{p_documento:cnpj,p_excluir:lojaIdExcluir||null})).data===true;
+    if(!data.length&&!outra)return true;
+    const nomes=outra?'outra loja do Hortiz':data.map(l=>l.nome).join(', ');
     if(ehCnpj(cnpj)){
       showToast(`Esse CNPJ já está cadastrado em: ${nomes}. Um CNPJ só pode estar em uma loja — confere se não é engano de digitação.`);
       return false;
